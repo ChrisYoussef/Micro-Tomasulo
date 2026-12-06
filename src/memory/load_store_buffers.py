@@ -1,6 +1,6 @@
 from enum import Enum
 
-from src.memory.cache import DataCache
+from src.memory.data_cache import DataCache
 from src.memory.memory import DataType
 
 

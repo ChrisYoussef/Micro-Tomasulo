@@ -10,8 +10,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 
+from src.branch import BRANCH_OPCODES, BranchUnit, RecoveryManager, TwoBitPredictor
+from src.branch.predictor import INSTRUCTION_BYTES
 from src.execute.alu import CompletedResult, ExecutionUnit
-from src.issue.issue_stage import Instruction, IssueStage, RegisterFile
+from src.issue.issue_stage import Instruction, IssueStage, RegisterFile, ReservationStation
 
 from .config import Config
 from .snapshot import Snapshot
@@ -54,9 +56,7 @@ class TomasuloEngine:
         self._fetch_stage(issued)
         self.stats.tick()
 
-        if self.pc >= len(self.program) and not any(
-            station.busy for station in self.issue_stage.stations
-        ):
+        if self.pc >= len(self.program) and not self._any_station_busy():
             self.halted = True
         return self.snapshot()
 
@@ -78,7 +78,7 @@ class TomasuloEngine:
                 {"index": index, "pc": instruction.pc, "text": _format(instruction)}
                 for index, instruction in enumerate(self.program)
             ),
-            stations=tuple(_station_view(station) for station in self.issue_stage.stations),
+            stations=tuple(_station_view(station) for station in self._all_stations()),
             load_buffer=(),
             store_buffer=(),
             registers={
@@ -87,7 +87,7 @@ class TomasuloEngine:
                 "status": {**self.fp_registers.status, **self.int_registers.status},
             },
             cache=(),
-            predictor=(),
+            predictor=self.predictor.snapshot(),
             stats=self.stats.to_dict(),
             broadcast=self.broadcast,
         )
@@ -105,6 +105,14 @@ class TomasuloEngine:
             self.fp_registers, self.int_registers, self.config.station_counts()
         )
         self.execution = ExecutionUnit(self.config.execution_latencies())
+        self.predictor = TwoBitPredictor(self.config.branch_entries)
+        self.branch_unit = BranchUnit(
+            self.int_registers, self.config.branch_stations(), self.config.branch_latency()
+        )
+        self.recovery = RecoveryManager(self.fp_registers, self.int_registers)
+        # Set when the load/store buffers are wired in; flushed on a mispredict.
+        self.memory_unit = None
+        self._redirect: int | None = None
         self.stats = StatsCollector()
         self.program: list[Instruction] = []
         self.pc = 0
@@ -127,6 +135,10 @@ class TomasuloEngine:
         registers = self.fp_registers if destination.startswith("F") else self.int_registers
         registers.write_if_current(destination, tag, result.value)
         self.issue_stage.receive_broadcast(tag, result.value)
+        self.branch_unit.capture(tag, result.value)
+        # Also update branch checkpoints: a wrong-path rename may have made
+        # write_if_current skip this value, and a flush must bring it back.
+        self.recovery.on_broadcast(tag, result.value)
         self._issue_order.pop(tag, None)
         self._exec_started.discard(tag)
         self.stats.record_writeback(result.instruction.pc, self.cycle)
@@ -137,7 +149,16 @@ class TomasuloEngine:
         }
 
     def _execute_stage(self) -> None:
-        results = self.execution.step(self.issue_stage.stations)
+        # Instructions behind an unresolved branch wait in their stations.
+        runnable = [
+            station
+            for station in self.issue_stage.stations
+            if not (
+                station.busy
+                and self.recovery.is_speculative(self._issue_order.get(station.name, -1))
+            )
+        ]
+        results = self.execution.step(runnable)
         self._pending = {result.tag: result for result in results}
         for station in self.issue_stage.stations:
             if station.busy and station.executing and station.name not in self._exec_started:
@@ -152,23 +173,75 @@ class TomasuloEngine:
         return
 
     def _branch_stage(self) -> None:
-        # shortcut: no branch resolution or mispredict flush yet, add together
-        # with the predictor and a PC that can leave instruction order.
-        return
+        """Execute branches, train the predictor, and confirm or flush.
+
+        Only the oldest unresolved branch may execute, so a flush always removes
+        every younger branch with it. A mispredict redirects ``pc`` here, before
+        issue, so the correct path starts issuing this same cycle.
+        """
+        outcomes = self.branch_unit.step(
+            lambda sequence: not self.recovery.is_speculative(sequence)
+        )
+        for station in self.branch_unit.stations:
+            if station.busy and station.executing and station.name not in self._exec_started:
+                self._exec_started.add(station.name)
+                self.stats.record_exec_start(station.instruction.pc, self.cycle)
+        for outcome in outcomes:
+            pc = outcome.instruction.pc
+            self._issue_order.pop(outcome.tag, None)
+            self._exec_started.discard(outcome.tag)
+            self.stats.record_exec_start(pc, self.cycle)
+            self.stats.record_exec_end(pc, self.cycle)
+            self.predictor.update(pc, outcome.taken)
+            if not outcome.mispredicted:
+                self.recovery.confirm(outcome.sequence)
+                continue
+            self.stats.record_mispredict()
+            self.recovery.flush(outcome.sequence, self._flush_entries(), self.memory_unit)
+            self.pc = outcome.next_pc // INSTRUCTION_BYTES
+            break
+
+    def _flush_entries(self) -> list[tuple[int, str, object]]:
+        entries = []
+        for station in self.issue_stage.stations:
+            if station.busy and station.name in self._issue_order:
+                entries.append((
+                    self._issue_order[station.name],
+                    station.name,
+                    lambda station=station: self._squash(station, station.clear),
+                ))
+        for station in self.branch_unit.stations:
+            if station.busy:
+                entries.append((
+                    self.branch_unit.sequence_of(station),
+                    station.name,
+                    lambda station=station: self._squash(
+                        station, lambda: self.branch_unit.clear(station)
+                    ),
+                ))
+        return entries
+
+    def _squash(self, station: ReservationStation, clear) -> None:
+        self._issue_order.pop(station.name, None)
+        self._pending.pop(station.name, None)
+        self._exec_started.discard(station.name)
+        clear()
 
     def _issue_stage(self) -> bool:
+        self._redirect = None
         if self.pc >= len(self.program):
             return False
         instruction = self.program[self.pc]
         opcode = instruction.opcode.strip().upper()
-        if opcode not in IssueStage.UNIT_FOR_OPCODE:
+        is_branch = opcode in BRANCH_OPCODES
+        if not is_branch and opcode not in IssueStage.UNIT_FOR_OPCODE:
             self._fail(f"{opcode} at pc {instruction.pc} is not supported by the issue stage")
             return False
-        if self.config.in_order and any(
-            station.busy for station in self.issue_stage.stations
-        ):
+        if self.config.in_order and self._any_station_busy():
             self.stats.record_stall()
             return False
+        if is_branch:
+            return self._issue_branch(instruction, opcode)
         station = self.issue_stage.issue(instruction)
         if station is None:
             self.stats.record_stall()
@@ -178,9 +251,43 @@ class TomasuloEngine:
         self._next_sequence += 1
         return True
 
+    def _issue_branch(self, instruction: Instruction, opcode: str) -> bool:
+        """Issue a branch and follow its prediction (see src/branch/recovery.py)."""
+        if not self.branch_unit.stations or self.branch_unit.latency is None:
+            self._fail(f"{opcode} at pc {instruction.pc} needs branch stations and a branch latency")
+            return False
+        try:
+            self.branch_unit.validate(instruction)
+        except ValueError as exc:
+            self._fail(f"{exc} (pc {instruction.pc})")
+            return False
+        target_index = instruction.immediate // INSTRUCTION_BYTES
+        if target_index > len(self.program):
+            self._fail(f"{opcode} at pc {instruction.pc} jumps outside the program")
+            return False
+        predicted_taken = self.predictor.predict(instruction.pc)
+        sequence = self._next_sequence
+        station = self.branch_unit.issue(instruction, sequence, predicted_taken)
+        if station is None:
+            self.stats.record_stall()
+            return False
+        self.recovery.on_branch_issue(sequence)
+        self.stats.record_issue(instruction.pc, self.cycle, _format(instruction))
+        self._issue_order[station.name] = sequence
+        self._next_sequence += 1
+        if predicted_taken:
+            self._redirect = target_index
+        return True
+
     def _fetch_stage(self, issued: bool) -> None:
         if issued:
-            self.pc += 1
+            self.pc = self._redirect if self._redirect is not None else self.pc + 1
+
+    def _all_stations(self) -> list[ReservationStation]:
+        return [*self.issue_stage.stations, *self.branch_unit.stations]
+
+    def _any_station_busy(self) -> bool:
+        return any(station.busy for station in self._all_stations())
 
     def _fail(self, reason: str) -> None:
         self.note = reason
@@ -197,6 +304,8 @@ def _format(instruction: Instruction) -> str:
     parts = [part for part in (instruction.destination, instruction.source1) if part]
     if instruction.source2 is not None:
         parts.append(instruction.source2)
+        if instruction.immediate is not None:  # branch target PC
+            parts.append(f"@{instruction.immediate}")
     elif instruction.immediate is not None:
         parts.append(f"#{instruction.immediate}")
     return " ".join([instruction.opcode, ", ".join(parts)]).strip()

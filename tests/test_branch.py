@@ -1,0 +1,176 @@
+import unittest
+
+from src.branch import BranchUnit, RecoveryManager, TwoBitPredictor
+from src.issue.issue_stage import Instruction, IssueStage, RegisterFile
+
+
+def registers(prefix, values=None):
+    return RegisterFile.create([f"{prefix}{i}" for i in range(8)], values)
+
+
+class PredictorTests(unittest.TestCase):
+    def test_counter_saturates_and_flips_after_two_wrong_guesses(self):
+        predictor = TwoBitPredictor(entries=4, initial_state=1)
+        self.assertFalse(predictor.predict(0))
+        predictor.update(0, taken=True)  # 1 -> 2
+        self.assertTrue(predictor.predict(0))
+        predictor.update(0, taken=True)  # 2 -> 3
+        predictor.update(0, taken=True)  # stays 3
+        self.assertEqual(predictor.counters[0], 3)
+        predictor.update(0, taken=False)  # 3 -> 2, still taken
+        self.assertTrue(predictor.predict(0))
+        predictor.update(0, taken=False)  # 2 -> 1
+        self.assertFalse(predictor.predict(0))
+        predictor.update(0, taken=False)
+        predictor.update(0, taken=False)
+        self.assertEqual(predictor.counters[0], 0)
+
+    def test_index_uses_word_pc_modulo_table_size(self):
+        predictor = TwoBitPredictor(entries=4)
+        self.assertEqual(predictor.index(0), 0)
+        self.assertEqual(predictor.index(12), 3)
+        self.assertEqual(predictor.index(16), 0)  # aliases with pc 0
+        predictor.update(12, taken=True)
+        self.assertEqual(predictor.counters, [1, 1, 1, 2])
+
+    def test_snapshot_and_validation(self):
+        snapshot = TwoBitPredictor(entries=2, initial_state=2).snapshot()
+        self.assertEqual(snapshot[0]["state"], "weakly taken")
+        self.assertEqual(snapshot[1]["prediction"], "taken")
+        for bad in ({"entries": 0}, {"initial_state": 4}, {"initial_state": True}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                TwoBitPredictor(**bad)
+
+
+class BranchUnitTests(unittest.TestCase):
+    def test_bne_waits_for_tag_then_resolves_after_latency(self):
+        ints = registers("R", {"R2": 3})
+        ints.rename("R1", "INT1")
+        unit = BranchUnit(ints, count=1, latency=2)
+        bne = Instruction("BNE", None, "R1", "R2", immediate=8, pc=20)
+        station = unit.issue(bne, sequence=5, predicted_taken=True)
+        self.assertEqual(station.tag1, "INT1")
+
+        self.assertEqual(unit.step(lambda _: True), [])  # still waiting on R1
+        unit.capture("INT1", 1)
+        self.assertEqual(unit.step(lambda _: True), [])  # first of two cycles
+        [outcome] = unit.step(lambda _: True)
+        self.assertTrue(outcome.taken)
+        self.assertFalse(outcome.mispredicted)
+        self.assertEqual((outcome.next_pc, outcome.sequence), (8, 5))
+        self.assertFalse(station.busy)
+
+    def test_beq_not_taken_falls_through_and_reports_mispredict(self):
+        unit = BranchUnit(registers("R", {"R1": 1, "R2": 2}), count=1, latency=1)
+        unit.issue(Instruction("BEQ", None, "R1", "R2", immediate=0, pc=12), 0, True)
+        [outcome] = unit.step(lambda _: True)
+        self.assertFalse(outcome.taken)
+        self.assertTrue(outcome.mispredicted)
+        self.assertEqual(outcome.next_pc, 16)
+
+    def test_branch_does_not_start_while_gate_says_no(self):
+        unit = BranchUnit(registers("R"), count=1, latency=1)
+        station = unit.issue(Instruction("BEQ", None, "R0", "R0", immediate=0), 3, False)
+        self.assertEqual(unit.step(lambda _: False), [])
+        self.assertFalse(station.executing)
+        self.assertEqual(len(unit.step(lambda _: True)), 1)
+
+    def test_full_pool_stalls_and_bad_branches_are_rejected(self):
+        unit = BranchUnit(registers("R"), count=1, latency=1)
+        self.assertIsNotNone(unit.issue(Instruction("BNE", None, "R0", "R1", immediate=0), 0, False))
+        self.assertIsNone(unit.issue(Instruction("BNE", None, "R0", "R1", immediate=0), 1, False))
+        bad = [
+            Instruction("BNE", "R1", "R0", "R1", immediate=0),  # has destination
+            Instruction("BNE", None, "F0", "R1", immediate=0),  # FP source
+            Instruction("BNE", None, "R0", None, immediate=0),  # missing source
+            Instruction("BNE", None, "R0", "R1", immediate=6),  # not word aligned
+            Instruction("BNE", None, "R0", "R1", immediate=None),
+            Instruction("JMP", None, "R0", "R1", immediate=0),
+        ]
+        for instruction in bad:
+            with self.subTest(instruction=instruction), self.assertRaises(ValueError):
+                unit.validate(instruction)
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.fp = registers("F", {"F2": 3.0, "F3": 4.0, "F4": 10.0, "F5": 1.0})
+        self.ints = registers("R")
+        self.issue = IssueStage(self.fp, self.ints, {"add": 3, "mul": 0, "int": 1})
+        self.recovery = RecoveryManager(self.fp, self.ints)
+
+    def entries(self, order):
+        return [
+            (order[station.name], station.name, station.clear)
+            for station in self.issue.stations
+            if station.busy
+        ]
+
+    def test_speculation_window(self):
+        self.recovery.on_branch_issue(4)
+        self.assertFalse(self.recovery.is_speculative(3))
+        self.assertFalse(self.recovery.is_speculative(4))
+        self.assertTrue(self.recovery.is_speculative(5))
+        self.recovery.confirm(4)
+        self.assertFalse(self.recovery.is_speculative(5))
+
+    def test_flush_clears_younger_stations_and_restores_rename_table(self):
+        older = self.issue.issue(Instruction("ADD.D", "F1", "F2", "F3"))  # seq 0
+        self.recovery.on_branch_issue(1)
+        wrong = self.issue.issue(Instruction("SUB.D", "F6", "F4", "F5"))  # seq 2
+        self.assertEqual(self.fp.status["F6"], wrong.name)
+
+        order = {older.name: 0, wrong.name: 2}
+        flushed = self.recovery.flush(1, self.entries(order))
+
+        self.assertEqual(flushed, [wrong.name])
+        self.assertFalse(wrong.busy)
+        self.assertTrue(older.busy)
+        self.assertIsNone(self.fp.status["F6"])
+        self.assertEqual(self.fp.status["F1"], older.name)
+        self.assertEqual(self.recovery.unresolved_branches(), [])
+
+    def test_older_result_hidden_by_wrong_path_rename_survives_flush(self):
+        """The case from the design doc: ADD.D F1 / BNE (wrong) / SUB.D F1."""
+        older = self.issue.issue(Instruction("ADD.D", "F1", "F2", "F3"))
+        self.recovery.on_branch_issue(1)
+        wrong = self.issue.issue(Instruction("SUB.D", "F1", "F4", "F5"))
+        self.assertEqual(self.fp.status["F1"], wrong.name)
+
+        # ADD1 broadcasts 7.0; the register file refuses it because F1 now says ADD2.
+        older.finished = True
+        self.assertFalse(self.fp.write_if_current("F1", older.name, 7.0))
+        self.issue.receive_broadcast(older.name, 7.0)
+        self.recovery.on_broadcast(older.name, 7.0)
+
+        self.recovery.flush(1, self.entries({wrong.name: 2}))
+        self.assertEqual(self.fp.values["F1"], 7.0)
+        self.assertIsNone(self.fp.status["F1"])
+
+    def test_nested_branch_flush_drops_younger_checkpoints(self):
+        self.recovery.on_branch_issue(1)
+        self.recovery.on_branch_issue(3)
+        self.recovery.flush(1, [])
+        self.assertEqual(self.recovery.unresolved_branches(), [])
+
+    def test_flush_calls_memory_flush_after(self):
+        calls = []
+
+        class Memory:
+            def flush_after(self, branch_inst_id):
+                calls.append(branch_inst_id)
+
+        self.recovery.on_branch_issue(7)
+        self.recovery.flush(7, [], Memory())
+        self.assertEqual(calls, [7])
+
+    def test_flush_of_unknown_branch_and_out_of_order_registration_rejected(self):
+        with self.assertRaises(ValueError):
+            self.recovery.flush(9, [])
+        self.recovery.on_branch_issue(5)
+        with self.assertRaises(ValueError):
+            self.recovery.on_branch_issue(2)
+
+
+if __name__ == "__main__":
+    unittest.main()

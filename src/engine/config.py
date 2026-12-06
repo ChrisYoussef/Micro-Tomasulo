@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 EXECUTION_UNITS = ("add", "mul", "int", "load", "store", "branch")
-STATION_POOLS = ("add", "mul", "int", "load", "store")
+STATION_POOLS = ("add", "mul", "int", "load", "store", "branch")
 
 
 @dataclass(slots=True)
@@ -21,7 +21,9 @@ class Config:
         }
     )
     stations: dict[str, int] = field(
-        default_factory=lambda: {"add": 3, "mul": 2, "int": 2, "load": 3, "store": 3}
+        default_factory=lambda: {
+            "add": 3, "mul": 2, "int": 2, "load": 3, "store": 3, "branch": 2,
+        }
     )
     cache_size: int = 1024
     block_size: int = 16
@@ -71,6 +73,13 @@ class Config:
             for name in ("add", "mul", "int")
             if name in self.latencies
         }
+
+    def branch_stations(self) -> int:
+        """Branch station pool size; 0 when not configured (a branch then halts the run)."""
+        return self.stations.get("branch", 0)
+
+    def branch_latency(self) -> int | None:
+        return self.latencies.get("branch")
 
     def station_counts(self) -> dict[str, int]:
         """Station counts keyed the way the issue stage expects them."""
