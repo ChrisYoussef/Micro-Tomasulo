@@ -258,7 +258,7 @@ class TomasuloEngine:
         """Execute branches, train the predictor, and confirm or flush.
 
         Only the oldest unresolved branch may execute, so a flush always removes
-        every younger branch with it. A mispredict redirects ``pc`` here, before
+        every younger branch with it. A mispredict redirects the fetch queue here, before
         issue, so the correct path starts issuing this same cycle.
         """
         outcomes = self.branch_unit.step(
