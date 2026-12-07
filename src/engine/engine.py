@@ -14,6 +14,7 @@ from src.branch import BRANCH_OPCODES, BranchUnit, RecoveryManager, TwoBitPredic
 from src.branch.memory_ordering import make_memory_gate
 from src.branch.predictor import INSTRUCTION_BYTES
 from src.execute.alu import CompletedResult, ExecutionUnit
+from src.frontend import FetchQueue
 from src.issue.issue_stage import Instruction, IssueStage, RegisterFile, ReservationStation
 from src.memory.data_cache import DataCache
 from src.memory.load_store_buffers import MemoryUnit
@@ -24,6 +25,9 @@ from .snapshot import Snapshot
 from .stats import StatsCollector
 
 CYCLE_LIMIT = 100_000
+# Instructions fetched ahead of issue. Issue takes at most one per cycle, so any
+# size >= 1 gives the same timing; 4 shows a few upcoming instructions in the GUI.
+FETCH_QUEUE_SIZE = 4
 LOAD_OPCODES = frozenset({"LW", "LD", "L.D"})
 STORE_OPCODES = frozenset({"SW", "SD", "S.D"})
 MEMORY_OPCODES = LOAD_OPCODES | STORE_OPCODES
@@ -39,14 +43,26 @@ class TomasuloEngine:
             raise TypeError("Pass parsed Instructions; parsing is the frontend's job")
         program = [_numbered(instruction, index) for index, instruction in enumerate(instructions)]
         self._initialize()
-        self.program = program
-        self.halted = not program
+        self._start(program)
 
     def reset(self) -> None:
         program = self.program
         self._initialize()
+        self._start(program)
+
+    def _start(self, program: list[Instruction]) -> None:
         self.program = program
+        self.fetch_queue = FetchQueue(program, capacity=FETCH_QUEUE_SIZE)
+        # Cycle 0 prefetch, so the first instruction can issue in cycle 1.
+        self.fetch_queue.fill(cycle=0)
         self.halted = not program
+
+    @property
+    def pc(self) -> int:
+        """Index of the next instruction to issue (the queue head, else the fetch PC)."""
+        head = self.fetch_queue.peek()
+        byte_pc = head.pc if head is not None else self.fetch_queue.pc
+        return byte_pc // INSTRUCTION_BYTES
 
     def step(self) -> Snapshot:
         if self.halted:
@@ -63,7 +79,7 @@ class TomasuloEngine:
         self._fetch_stage(issued)
         self.stats.tick()
 
-        if self.pc >= len(self.program) and not self._any_station_busy():
+        if self.fetch_queue.done and not self._any_station_busy():
             self.halted = True
         return self.snapshot()
 
@@ -99,6 +115,11 @@ class TomasuloEngine:
             memory=tuple(self.memory.snapshot()),
             mode="in-order" if self.config.in_order else "tomasulo",
             broadcast=self.broadcast,
+            fetch_queue=tuple(
+                {**entry, "text": _format(self.fetch_queue.memory.instruction_at(entry["pc"]))}
+                for entry in self.fetch_queue.snapshot()
+            ),
+            flushed=self.fetch_queue.flushed,
         )
 
     def _initialize(self) -> None:
@@ -137,10 +158,10 @@ class TomasuloEngine:
             self.config.memory_ports,
         )
         self._memory_gate = make_memory_gate(self.recovery)
-        self._redirect: int | None = None
+        self._redirect: int | None = None  # byte PC a predicted-taken branch jumps to
         self.stats = StatsCollector()
         self.program: list[Instruction] = []
-        self.pc = 0
+        self.fetch_queue = FetchQueue([], capacity=FETCH_QUEUE_SIZE)
         self.cycle = 0
         self.halted = True
         self.note = ""
@@ -259,7 +280,10 @@ class TomasuloEngine:
                 continue
             self.stats.record_mispredict()
             self.recovery.flush(outcome.sequence, self._flush_entries(), self.memory_unit)
-            self.pc = outcome.next_pc // INSTRUCTION_BYTES
+            # Drop everything fetched down the wrong path and fetch the right one now,
+            # so the correct-path instruction can still issue this cycle.
+            self.fetch_queue.redirect(outcome.next_pc)
+            self.fetch_queue.fill(self.cycle)
             break
 
     def _flush_entries(self) -> list[tuple[int, str, object]]:
@@ -284,9 +308,9 @@ class TomasuloEngine:
 
     def _issue_stage(self) -> bool:
         self._redirect = None
-        if self.pc >= len(self.program):
+        instruction = self.fetch_queue.peek()
+        if instruction is None:
             return False
-        instruction = self.program[self.pc]
         opcode = instruction.opcode.strip().upper()
         is_branch = opcode in BRANCH_OPCODES
         is_memory = opcode in MEMORY_OPCODES
@@ -403,12 +427,17 @@ class TomasuloEngine:
         self._sequence_tag[sequence] = station.name
         self._next_sequence += 1
         if predicted_taken:
-            self._redirect = target_index
+            self._redirect = instruction.immediate
         return True
 
     def _fetch_stage(self, issued: bool) -> None:
+        """Retire the issued instruction from the queue, follow a predicted-taken
+        branch (flushing what was fetched after it), then top the queue up."""
         if issued:
-            self.pc = self._redirect if self._redirect is not None else self.pc + 1
+            self.fetch_queue.pop()
+            if self._redirect is not None:
+                self.fetch_queue.redirect(self._redirect)
+        self.fetch_queue.fill(self.cycle)
 
     def _any_station_busy(self) -> bool:
         if any(station.busy for station in self.issue_stage.stations):

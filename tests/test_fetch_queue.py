@@ -85,3 +85,70 @@ class FetchQueueTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EngineFetchQueueTests(unittest.TestCase):
+    """The engine fetches through FetchQueue and shows it in every Snapshot."""
+
+    @staticmethod
+    def run_until(engine, predicate):
+        while not engine.halted:
+            snapshot = engine.step()
+            if predicate(snapshot):
+                return snapshot
+        raise AssertionError("condition never met")
+
+    def make_engine(self, source, **config):
+        from src.engine import Config, TomasuloEngine
+
+        engine = TomasuloEngine(Config(**config))
+        engine.load_program(parse(source))
+        return engine
+
+    def test_queue_is_prefetched_and_advances_one_issue_per_cycle(self):
+        engine = self.make_engine("ADDI R1, R0, #1\nADDI R2, R0, #2\nADDI R3, R0, #3\n"
+                                  "ADDI R4, R0, #4\nADDI R5, R0, #5")
+        before = engine.snapshot()
+        self.assertEqual([entry["pc"] for entry in before.fetch_queue], [0, 4, 8, 12])
+        self.assertEqual(before.fetch_queue[0]["text"], "ADDI R1, R0, #1")
+        self.assertEqual({entry["fetched"] for entry in before.fetch_queue}, {0})
+
+        after = engine.step()
+        self.assertEqual([entry["pc"] for entry in after.fetch_queue], [4, 8, 12, 16])
+        self.assertEqual(after.fetch_queue[-1]["fetched"], 1)
+
+    def test_taken_branch_flushes_fallthrough_and_mispredict_refetches(self):
+        # BNE is predicted taken (bits 11): the two ADDIs after it are fetched,
+        # then flushed. On the 2nd pass R1 == R2, so the exit is mispredicted and
+        # fetch restarts at the fall-through, which must still run exactly once.
+        engine = self.make_engine(
+            "LOOP: ADDI R1, R1, #1\nBNE R1, R2, LOOP\nADDI R3, R3, #1\nADDI R4, R4, #1",
+            int_initial_values={"R2": 2},
+        )
+        snapshot = self.run_until(engine, lambda s: s.flushed > 0)
+        self.assertEqual(snapshot.flushed, 2)
+        self.assertEqual(snapshot.fetch_queue[0]["pc"], 0)
+
+        final = engine.run()
+        self.assertEqual(final.note, "")
+        self.assertEqual(final.stats["mispredicts"], 1)
+        self.assertEqual(
+            {name: final.registers["R"][name] for name in ("R1", "R3", "R4")},
+            {"R1": 2, "R3": 1, "R4": 1},
+        )
+        self.assertEqual(final.fetch_queue, ())
+
+    def test_reset_refills_the_queue(self):
+        engine = self.make_engine("ADDI R1, R0, #1\nADDI R2, R0, #2")
+        engine.run()
+        engine.reset()
+        self.assertEqual([entry["pc"] for entry in engine.snapshot().fetch_queue], [0, 4])
+        self.assertEqual(engine.snapshot().flushed, 0)
+
+    def test_empty_program_has_empty_queue(self):
+        from src.engine import TomasuloEngine
+
+        engine = TomasuloEngine()
+        engine.load_program([])
+        self.assertTrue(engine.halted)
+        self.assertEqual(engine.snapshot().fetch_queue, ())
