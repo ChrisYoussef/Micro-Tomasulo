@@ -22,3 +22,6 @@ class Snapshot:
     memory: tuple[int, ...] = ()
     mode: str = "tomasulo"
     broadcast: dict[str, object] | None = None
+    # Fetched, not yet issued, oldest first: {"pc", "opcode", "text", "fetched"}.
+    fetch_queue: tuple[dict[str, object], ...] = ()
+    flushed: int = 0  # instructions dropped from the fetch queue by branches so far
