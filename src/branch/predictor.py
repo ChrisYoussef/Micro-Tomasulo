@@ -46,6 +46,7 @@ class TwoBitPredictor:
     def snapshot(self) -> tuple[dict[str, object], ...]:
         return (
             {
+                "index": 0,  # one entry: no pattern history table
                 "bits": self.bits,
                 "counter": self.counter,
                 "state": STATE_NAMES[self.counter],

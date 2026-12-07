@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 from src.engine import Config
 
 LATENCIES = ("add", "mul", "int", "load", "store", "branch")
-STATIONS = ("add", "mul", "int", "load", "store", "branch")
+# Branches use the "int" stations (project notes), so there is no branch pool.
+STATIONS = ("add", "mul", "int", "load", "store")
 
 
 class ConfigPanel(QWidget):
@@ -49,14 +50,12 @@ class ConfigPanel(QWidget):
         self.miss_penalty = _spin(0, 1000, config.cache_miss_penalty)
         self.memory_size = _spin(64, 65536, config.memory_size, step=64)
         self.memory_ports = _spin(1, 2, config.memory_ports)
-        self.branch_entries = _spin(1, 1024, config.branch_entries)
         cache_form.addRow("Cache size (bytes)", self.cache_size)
         cache_form.addRow("Block size (bytes)", self.block_size)
         cache_form.addRow("Hit latency", self.hit_latency)
         cache_form.addRow("Miss penalty", self.miss_penalty)
         cache_form.addRow("Memory size (bytes)", self.memory_size)
         cache_form.addRow("Memory ports", self.memory_ports)
-        cache_form.addRow("Branch entries", self.branch_entries)
         layout.addWidget(cache_group)
 
         self.in_order = QCheckBox("In-order issue (one instruction at a time)")
@@ -74,7 +73,6 @@ class ConfigPanel(QWidget):
             cache_miss_penalty=self.miss_penalty.value(),
             memory_size=self.memory_size.value(),
             memory_ports=self.memory_ports.value(),
-            branch_entries=self.branch_entries.value(),
             in_order=self.in_order.isChecked(),
         )
 

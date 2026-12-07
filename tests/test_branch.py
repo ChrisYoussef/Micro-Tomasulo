@@ -44,7 +44,8 @@ class PredictorTests(unittest.TestCase):
         [view] = TwoBitPredictor(initial_state=2).snapshot()
         self.assertEqual(
             view,
-            {"bits": "10", "counter": 2, "state": "weakly taken", "prediction": "taken"},
+            {"index": 0, "bits": "10", "counter": 2, "state": "weakly taken",
+             "prediction": "taken"},
         )
         for bad in (4, -1, True, 1.0):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
