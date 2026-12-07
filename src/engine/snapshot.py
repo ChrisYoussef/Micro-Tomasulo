@@ -16,7 +16,9 @@ class Snapshot:
     load_buffer: tuple[dict[str, object], ...]
     store_buffer: tuple[dict[str, object], ...]
     registers: dict[str, dict[str, object]]
-    cache: tuple[dict[str, object], ...]
+    cache: dict[str, object]
     predictor: tuple[dict[str, object], ...]
     stats: dict[str, object]
+    memory: tuple[int, ...] = ()
+    mode: str = "tomasulo"
     broadcast: dict[str, object] | None = None

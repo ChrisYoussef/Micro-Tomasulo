@@ -2,6 +2,7 @@ import unittest
 
 from src.engine import STAGE_ORDER, Config, Stage, StatsCollector, TomasuloEngine
 from src.issue.issue_stage import Instruction
+from src.memory.memory import DataType
 
 
 class ConfigTests(unittest.TestCase):
@@ -124,11 +125,11 @@ class EngineTests(unittest.TestCase):
 
     def test_unsupported_opcode_halts_with_a_note(self):
         engine = TomasuloEngine(fast_config())
-        engine.load_program([Instruction("L.D", "F1", "R1")])
+        engine.load_program([Instruction("JAL")])
         snapshot = engine.step()
 
         self.assertTrue(snapshot.halted)
-        self.assertIn("L.D", snapshot.note)
+        self.assertIn("JAL", snapshot.note)
         self.assertIn("not supported", snapshot.note)
 
     def test_step_on_a_halted_engine_does_not_advance(self):
@@ -152,6 +153,48 @@ class EngineTests(unittest.TestCase):
         engine = TomasuloEngine(fast_config())
         with self.assertRaisesRegex(TypeError, "parsing"):
             engine.load_program("ADDI R1, R0, #5")
+
+    def test_store_then_load_round_trips_through_the_cache(self):
+        engine = TomasuloEngine(fast_config(
+            stations={"add": 1, "mul": 1, "int": 1, "load": 1, "store": 1},
+            memory_size=64, cache_size=16, block_size=8,
+            cache_hit_latency=1, cache_miss_penalty=1,
+        ))
+        engine.load_program([
+            Instruction("ADDI", "R1", "R0", immediate=16),
+            Instruction("S.D", "F0", "R1", immediate=0),
+            Instruction("L.D", "F1", "R1", immediate=0),
+        ])
+        snapshot = engine.run()
+
+        self.assertTrue(snapshot.halted)
+        self.assertEqual(snapshot.note, "")
+        self.assertEqual(engine.fp_registers.values["F1"], 0.0)
+        self.assertEqual(engine.memory.read_value(16, DataType.DOUBLE_FLOAT), 0.0)
+
+    def test_snapshot_exposes_buffers_cache_and_memory(self):
+        engine = TomasuloEngine(fast_config(
+            stations={"add": 1, "mul": 1, "int": 1, "load": 2, "store": 2},
+            memory_size=64, cache_size=16, block_size=8,
+        ))
+        engine.load_program([Instruction("L.D", "F1", "R0", immediate=0)])
+        snapshot = engine.step()
+        snapshot = engine.step()
+
+        self.assertEqual([entry["tag"] for entry in snapshot.load_buffer], ["Load1", "Load2"])
+        self.assertTrue(snapshot.load_buffer[0]["busy"])
+        self.assertIn("lines", snapshot.cache)
+        self.assertEqual(len(snapshot.memory), 64)
+
+    def test_memory_op_without_buffers_halts_with_a_note(self):
+        engine = TomasuloEngine(fast_config(
+            stations={"add": 1, "mul": 1, "int": 1, "load": 0, "store": 0},
+        ))
+        engine.load_program([Instruction("L.D", "F1", "R0", immediate=0)])
+        snapshot = engine.step()
+
+        self.assertTrue(snapshot.halted)
+        self.assertIn("load buffers", snapshot.note)
 
 
 

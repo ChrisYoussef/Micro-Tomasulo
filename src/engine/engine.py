@@ -11,15 +11,22 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from src.branch import BRANCH_OPCODES, BranchUnit, RecoveryManager, TwoBitPredictor
+from src.branch.memory_ordering import make_memory_gate
 from src.branch.predictor import INSTRUCTION_BYTES
 from src.execute.alu import CompletedResult, ExecutionUnit
 from src.issue.issue_stage import Instruction, IssueStage, RegisterFile, ReservationStation
+from src.memory.data_cache import DataCache
+from src.memory.load_store_buffers import MemoryUnit
+from src.memory.memory import Memory
 
 from .config import Config
 from .snapshot import Snapshot
 from .stats import StatsCollector
 
 CYCLE_LIMIT = 100_000
+LOAD_OPCODES = frozenset({"LW", "LD", "L.D"})
+STORE_OPCODES = frozenset({"SW", "SD", "S.D"})
+MEMORY_OPCODES = LOAD_OPCODES | STORE_OPCODES
 
 
 class TomasuloEngine:
@@ -79,16 +86,18 @@ class TomasuloEngine:
                 for index, instruction in enumerate(self.program)
             ),
             stations=tuple(_station_view(station) for station in self._all_stations()),
-            load_buffer=(),
-            store_buffer=(),
+            load_buffer=tuple(self.memory_unit.snapshot()["load_buffers"]),
+            store_buffer=tuple(self.memory_unit.snapshot()["store_buffers"]),
             registers={
                 "F": dict(self.fp_registers.values),
                 "R": dict(self.int_registers.values),
                 "status": {**self.fp_registers.status, **self.int_registers.status},
             },
-            cache=(),
+            cache=self.cache.snapshot(),
             predictor=self.predictor.snapshot(),
             stats=self.stats.to_dict(),
+            memory=tuple(self.memory.snapshot()),
+            mode="in-order" if self.config.in_order else "tomasulo",
             broadcast=self.broadcast,
         )
 
@@ -110,8 +119,21 @@ class TomasuloEngine:
             self.int_registers, self.config.branch_stations(), self.config.branch_latency()
         )
         self.recovery = RecoveryManager(self.fp_registers, self.int_registers)
-        # Set when the load/store buffers are wired in; flushed on a mispredict.
-        self.memory_unit = None
+        self.memory = Memory(size=self.config.memory_size)
+        self.cache = DataCache(
+            self.memory,
+            self.config.cache_size,
+            self.config.block_size,
+            self.config.cache_hit_latency,
+            self.config.cache_miss_penalty,
+        )
+        self.memory_unit = MemoryUnit(
+            self.cache,
+            max(1, self.config.load_buffers()),
+            max(1, self.config.store_buffers()),
+            self.config.memory_ports,
+        )
+        self._memory_gate = make_memory_gate(self.recovery)
         self._redirect: int | None = None
         self.stats = StatsCollector()
         self.program: list[Instruction] = []
@@ -122,31 +144,58 @@ class TomasuloEngine:
         self.broadcast: dict[str, object] | None = None
         self._pending: dict[str, CompletedResult] = {}
         self._issue_order: dict[str, int] = {}
+        self._sequence_tag: dict[int, str] = {}
+        self._tag_pc: dict[str, int] = {}
+        self._sequence_pc: dict[int, int] = {}
+        self._load_dest: dict[str, str] = {}
         self._exec_started: set[str] = set()
         self._next_sequence = 0
 
     def _writeback_stage(self) -> None:
-        """Publish one finished result per cycle; oldest station wins the CDB."""
-        if not self._pending:
+        """Publish one result per cycle; the oldest issue sequence wins the CDB."""
+        candidates: list[tuple[int, str, object]] = [
+            (self._issue_order.get(tag, 0), "alu", result)
+            for tag, result in self._pending.items()
+        ]
+        for _, tag, value in self.memory_unit.get_ready_loads():
+            candidates.append((self._issue_order.get(tag, 0), "load", (tag, value)))
+        if not candidates:
             return
-        tag = min(self._pending, key=lambda item: self._issue_order.get(item, 0))
-        result = self._pending.pop(tag)
-        destination = result.destination or ""
+
+        _, kind, payload = min(candidates, key=lambda item: item[0])
+        if kind == "alu":
+            result = payload
+            tag = result.tag
+            destination = result.destination or ""
+            value = result.value
+            self.issue_stage.receive_broadcast(tag, value)
+        else:
+            tag, value = payload
+            destination = self._load_dest.get(tag, "")
+            self.memory_unit.complete_load(tag)
+            self._wake(tag, value)
+
         registers = self.fp_registers if destination.startswith("F") else self.int_registers
-        registers.write_if_current(destination, tag, result.value)
-        self.issue_stage.receive_broadcast(tag, result.value)
-        self.branch_unit.capture(tag, result.value)
-        # Also update branch checkpoints: a wrong-path rename may have made
-        # write_if_current skip this value, and a flush must bring it back.
-        self.recovery.on_broadcast(tag, result.value)
+        registers.write_if_current(destination, tag, value)
+        self.branch_unit.capture(tag, value)
+        self.memory_unit.snoop_cdb(tag, value)
+        # A wrong-path rename can make write_if_current skip this value, so the
+        # checkpoint needs it too or a flush would restore a stale register.
+        self.recovery.on_broadcast(tag, value)
+        self.stats.record_writeback(self._tag_pc.get(tag, 0), self.cycle)
+        self.broadcast = {"tag": tag, "destination": destination, "value": value}
+        self._forget(tag)
+
+    def _wake(self, tag: str, value: object) -> None:
+        for station in self.issue_stage.stations:
+            if station.busy:
+                station.capture(tag, value)
+
+    def _forget(self, tag: str) -> None:
         self._issue_order.pop(tag, None)
+        self._tag_pc.pop(tag, None)
+        self._load_dest.pop(tag, None)
         self._exec_started.discard(tag)
-        self.stats.record_writeback(result.instruction.pc, self.cycle)
-        self.broadcast = {
-            "tag": tag,
-            "destination": destination,
-            "value": result.value,
-        }
 
     def _execute_stage(self) -> None:
         # Instructions behind an unresolved branch wait in their stations.
@@ -168,9 +217,19 @@ class TomasuloEngine:
             self.stats.record_exec_end(result.instruction.pc, self.cycle)
 
     def _memory_stage(self) -> None:
-        # shortcut: loads/stores are not in the issue stage yet, add when the
-        # memory buffers land so the cache steps here, before issue.
-        return
+        """Advance the load/store buffers; address clashes decide who may start."""
+        events = self.memory_unit.step_execute(self.cycle, self._memory_gate)
+        for inst_id in events["started"]:
+            self.stats.record_exec_start(self._sequence_pc.get(inst_id, 0), self.cycle)
+        for inst_id in events["finished_loads"]:
+            self.stats.record_exec_end(self._sequence_pc.get(inst_id, 0), self.cycle)
+        for inst_id in events["finished_stores"]:
+            pc = self._sequence_pc.get(inst_id, 0)
+            self.stats.record_exec_end(pc, self.cycle)
+            self.stats.record_writeback(pc, self.cycle)
+            tag = self._sequence_tag.pop(inst_id, None)
+            if tag is not None:
+                self._forget(tag)
 
     def _branch_stage(self) -> None:
         """Execute branches, train the predictor, and confirm or flush.
@@ -234,12 +293,15 @@ class TomasuloEngine:
         instruction = self.program[self.pc]
         opcode = instruction.opcode.strip().upper()
         is_branch = opcode in BRANCH_OPCODES
-        if not is_branch and opcode not in IssueStage.UNIT_FOR_OPCODE:
+        is_memory = opcode in MEMORY_OPCODES
+        if not is_branch and not is_memory and opcode not in IssueStage.UNIT_FOR_OPCODE:
             self._fail(f"{opcode} at pc {instruction.pc} is not supported by the issue stage")
             return False
         if self.config.in_order and self._any_station_busy():
             self.stats.record_stall()
             return False
+        if is_memory:
+            return self._issue_memory(instruction, opcode)
         if is_branch:
             return self._issue_branch(instruction, opcode)
         station = self.issue_stage.issue(instruction)
@@ -248,6 +310,70 @@ class TomasuloEngine:
             return False
         self.stats.record_issue(instruction.pc, self.cycle, _format(instruction))
         self._issue_order[station.name] = self._next_sequence
+        self._tag_pc[station.name] = instruction.pc
+        self._sequence_pc[self._next_sequence] = instruction.pc
+        self._sequence_tag[self._next_sequence] = station.name
+        self._next_sequence += 1
+        return True
+
+    def _issue_memory(self, instruction: Instruction, opcode: str) -> bool:
+        """Issue a load or store into its buffer.
+
+        Encoding: ``Instruction(opcode, destination, source1, immediate=offset)``
+        where ``source1`` is the integer base register and, for a store,
+        ``destination`` is the register holding the value.
+        """
+        is_load = opcode in LOAD_OPCODES
+        base = instruction.source1
+        offset = instruction.immediate
+        if not isinstance(base, str) or not base.upper().startswith("R"):
+            self._fail(f"{opcode} at pc {instruction.pc} needs an integer base register")
+            return False
+        if type(offset) is not int:
+            self._fail(f"{opcode} at pc {instruction.pc} needs an integer offset")
+            return False
+        data = instruction.destination
+        if not isinstance(data, str) or not data:
+            what = "destination register" if is_load else "value register"
+            self._fail(f"{opcode} at pc {instruction.pc} needs a {what}")
+            return False
+        limit = self.config.load_buffers() if is_load else self.config.store_buffers()
+        if limit == 0:
+            kind = "load" if is_load else "store"
+            self._fail(f"{opcode} at pc {instruction.pc} needs {kind} buffers")
+            return False
+
+        data_registers = (
+            self.fp_registers if data.upper().startswith("F") else self.int_registers
+        )
+        if data.upper() not in data_registers.values:
+            self._fail(f"Unknown register {data!r} at pc {instruction.pc}")
+            return False
+
+        value_base, tag_base = self.int_registers.read(base)
+        sequence = self._next_sequence
+        if is_load:
+            if not self.memory_unit.has_free_load():
+                self.stats.record_stall()
+                return False
+            tag = self.memory_unit.issue_load(
+                sequence, opcode, offset, value_base, tag_base
+            )
+            self._load_dest[tag] = data.upper()
+        else:
+            if not self.memory_unit.has_free_store():
+                self.stats.record_stall()
+                return False
+            value, tag_value = data_registers.read(data)
+            tag = self.memory_unit.issue_store(
+                sequence, opcode, offset, value_base, tag_base, value, tag_value
+            )
+
+        self.stats.record_issue(instruction.pc, self.cycle, _format(instruction))
+        self._issue_order[tag] = sequence
+        self._tag_pc[tag] = instruction.pc
+        self._sequence_pc[sequence] = instruction.pc
+        self._sequence_tag[sequence] = tag
         self._next_sequence += 1
         return True
 
@@ -274,6 +400,9 @@ class TomasuloEngine:
         self.recovery.on_branch_issue(sequence)
         self.stats.record_issue(instruction.pc, self.cycle, _format(instruction))
         self._issue_order[station.name] = sequence
+        self._tag_pc[station.name] = instruction.pc
+        self._sequence_pc[sequence] = instruction.pc
+        self._sequence_tag[sequence] = station.name
         self._next_sequence += 1
         if predicted_taken:
             self._redirect = target_index
@@ -287,7 +416,12 @@ class TomasuloEngine:
         return [*self.issue_stage.stations, *self.branch_unit.stations]
 
     def _any_station_busy(self) -> bool:
-        return any(station.busy for station in self._all_stations())
+        if any(station.busy for station in self._all_stations()):
+            return True
+        return any(
+            entry.busy
+            for entry in (*self.memory_unit.load_buffers, *self.memory_unit.store_buffers)
+        )
 
     def _fail(self, reason: str) -> None:
         self.note = reason

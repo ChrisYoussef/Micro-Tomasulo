@@ -29,6 +29,9 @@ class Config:
     block_size: int = 16
     cache_hit_latency: int = 1
     cache_miss_penalty: int = 10
+    cache_write_policy: str = "write-through, write-allocate"
+    memory_size: int = 4096
+    memory_ports: int = 2
     branch_entries: int = 64
     in_order: bool = False
     fp_registers: int = 32
@@ -50,8 +53,14 @@ class Config:
         _require_int("block size", self.block_size, minimum=1)
         if self.cache_size % self.block_size:
             raise ValueError("Cache size must be a multiple of the block size")
-        _require_int("cache hit latency", self.cache_hit_latency, minimum=0)
-        _require_int("cache miss penalty", self.cache_miss_penalty, minimum=1)
+        _require_int("cache hit latency", self.cache_hit_latency, minimum=1)
+        _require_int("cache miss penalty", self.cache_miss_penalty, minimum=0)
+        _require_int("memory size", self.memory_size, minimum=self.block_size)
+        _require_int("memory ports", self.memory_ports, minimum=1)
+        if self.memory_ports > 2:
+            raise ValueError("memory_ports must be 1 or 2")
+        if not isinstance(self.cache_write_policy, str) or not self.cache_write_policy.strip():
+            raise ValueError("cache_write_policy must be a non-empty string")
         _require_int("branch predictor entries", self.branch_entries, minimum=1)
         _require_int("FP register count", self.fp_registers, minimum=1)
         _require_int("integer register count", self.int_registers, minimum=1)
@@ -80,6 +89,12 @@ class Config:
 
     def branch_latency(self) -> int | None:
         return self.latencies.get("branch")
+
+    def load_buffers(self) -> int:
+        return self.stations.get("load", 0)
+
+    def store_buffers(self) -> int:
+        return self.stations.get("store", 0)
 
     def station_counts(self) -> dict[str, int]:
         """Station counts keyed the way the issue stage expects them."""
