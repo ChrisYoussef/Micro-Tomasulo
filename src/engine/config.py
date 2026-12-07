@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 EXECUTION_UNITS = ("add", "mul", "int", "load", "store", "branch")
-STATION_POOLS = ("add", "mul", "int", "load", "store", "branch")
+STATION_POOLS = ("add", "mul", "int", "load", "store")
 
 
 @dataclass(slots=True)
@@ -21,15 +21,12 @@ class Config:
         }
     )
     stations: dict[str, int] = field(
-        default_factory=lambda: {
-            "add": 3, "mul": 2, "int": 2, "load": 3, "store": 3, "branch": 2,
-        }
+        default_factory=lambda: {"add": 3, "mul": 2, "int": 2, "load": 3, "store": 3}
     )
     cache_size: int = 1024
     block_size: int = 16
     cache_hit_latency: int = 1
     cache_miss_penalty: int = 10
-    branch_entries: int = 64
     in_order: bool = False
     fp_registers: int = 32
     int_registers: int = 32
@@ -52,7 +49,6 @@ class Config:
             raise ValueError("Cache size must be a multiple of the block size")
         _require_int("cache hit latency", self.cache_hit_latency, minimum=0)
         _require_int("cache miss penalty", self.cache_miss_penalty, minimum=1)
-        _require_int("branch predictor entries", self.branch_entries, minimum=1)
         _require_int("FP register count", self.fp_registers, minimum=1)
         _require_int("integer register count", self.int_registers, minimum=1)
         if not isinstance(self.in_order, bool):
@@ -74,11 +70,8 @@ class Config:
             if name in self.latencies
         }
 
-    def branch_stations(self) -> int:
-        """Branch station pool size; 0 when not configured (a branch then halts the run)."""
-        return self.stations.get("branch", 0)
-
     def branch_latency(self) -> int | None:
+        """Branches run in the integer stations but have their own latency."""
         return self.latencies.get("branch")
 
     def station_counts(self) -> dict[str, int]:
