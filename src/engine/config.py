@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 EXECUTION_UNITS = ("add", "mul", "int", "load", "store", "branch")
-STATION_POOLS = ("add", "mul", "int", "load", "store", "branch")
+STATION_POOLS = ("add", "mul", "int", "load", "store")
 
 
 @dataclass(slots=True)
@@ -21,9 +21,7 @@ class Config:
         }
     )
     stations: dict[str, int] = field(
-        default_factory=lambda: {
-            "add": 3, "mul": 2, "int": 2, "load": 3, "store": 3, "branch": 2,
-        }
+        default_factory=lambda: {"add": 3, "mul": 2, "int": 2, "load": 3, "store": 3}
     )
     cache_size: int = 1024
     block_size: int = 16
@@ -32,7 +30,6 @@ class Config:
     cache_write_policy: str = "write-through, write-allocate"
     memory_size: int = 4096
     memory_ports: int = 2
-    branch_entries: int = 64
     in_order: bool = False
     fp_registers: int = 32
     int_registers: int = 32
@@ -61,7 +58,6 @@ class Config:
             raise ValueError("memory_ports must be 1 or 2")
         if not isinstance(self.cache_write_policy, str) or not self.cache_write_policy.strip():
             raise ValueError("cache_write_policy must be a non-empty string")
-        _require_int("branch predictor entries", self.branch_entries, minimum=1)
         _require_int("FP register count", self.fp_registers, minimum=1)
         _require_int("integer register count", self.int_registers, minimum=1)
         if not isinstance(self.in_order, bool):
@@ -83,11 +79,8 @@ class Config:
             if name in self.latencies
         }
 
-    def branch_stations(self) -> int:
-        """Branch station pool size; 0 when not configured (a branch then halts the run)."""
-        return self.stations.get("branch", 0)
-
     def branch_latency(self) -> int | None:
+        """Branches run in the integer stations but have their own latency."""
         return self.latencies.get("branch")
 
     def load_buffers(self) -> int:

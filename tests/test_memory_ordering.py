@@ -70,6 +70,27 @@ class AddressClashTests(unittest.TestCase):
         second = entry("load", 2, "L.D", 0)
         self.assertTrue(can_execute(second, [first, second], []))
 
+    def test_lecture_13_slide_26_example_runs_in_program_order(self):
+        # LD F0,10(R1) / SD F1,12(R2) / LD F2,14(R3) / SD F3,16(R4)
+        # with R1=10, R2=8, R3=6, R4=4: every access is to address 20.
+        ld1 = entry("load", 1, "L.D", 10 + 10)
+        sd1 = entry("store", 2, "S.D", 12 + 8)
+        ld2 = entry("load", 3, "L.D", 14 + 6)
+        sd2 = entry("store", 4, "S.D", 16 + 4)
+        loads, stores = [ld1, ld2], [sd1, sd2]
+
+        def ready():
+            waiting = [e for e in loads + stores if e.busy and e.state != BufferState.DONE]
+            return [e.inst_id for e in waiting if can_execute(e, loads, stores)]
+
+        self.assertEqual(ready(), [1])  # SD1 waits for LD1 (WAR), LD2 for SD1 (RAW), SD2 for all
+        ld1.state = BufferState.DONE  # LD1 has read memory
+        self.assertEqual(ready(), [2])
+        sd1.clear()  # SD1 has written memory
+        self.assertEqual(ready(), [3])
+        ld2.state = BufferState.DONE
+        self.assertEqual(ready(), [4])
+
     def test_gate_blocks_memory_access_behind_unresolved_branch(self):
         names = [f"R{i}" for i in range(2)]
         recovery = RecoveryManager(RegisterFile.create(["F0"]), RegisterFile.create(names))

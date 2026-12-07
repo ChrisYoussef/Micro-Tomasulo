@@ -13,27 +13,31 @@ instruction is target `8`. Supported branches: `BNE` (taken if `R1 != R2`) and
 
 ## 2. 2-bit predictor
 
-A table of `branch_entries` 2-bit saturating counters (user setting, default 64),
-indexed by `(pc / 4) mod branch_entries`, all starting at 1 (weakly not taken).
+The test programs have a single branch (with one integer instruction before it
+that maintains the loop index), so there is no pattern history table. One pair
+of prediction bits is read and updated directly, and **the bits start at 11**.
 
-| Counter | Meaning | Prediction |
+| Bits | Meaning | Prediction |
 |---|---|---|
-| 0 | strongly not taken | not taken |
-| 1 | weakly not taken | not taken |
-| 2 | weakly taken | taken |
-| 3 | strongly taken | taken |
+| 00 | strongly not taken | not taken |
+| 01 | weakly not taken | not taken |
+| 10 | weakly taken | taken |
+| 11 | strongly taken | taken |
 
-On resolution the counter moves one step toward the real outcome (taken: +1,
-not taken: −1) and saturates at 0 and 3. A loop branch therefore keeps
-predicting "taken" through a single loop exit.
+On resolution the bits move one step toward the real outcome (taken: +1,
+not taken: −1) and saturate at 00 and 11 (the standard 2-bit state diagram).
+For a loop, every iteration is predicted taken correctly, and only the loop exit
+is mispredicted (11 → 10). The GUI shows the bits in `snapshot.predictor`.
 
-## 3. Branch execution
+## 3. Branch execution (integer reservation stations)
 
-Branches get their own reservation stations, `BR1..BRn` (user-sized `branch` pool),
-because they have no destination register. A branch reads its two integer
-operands at issue or waits for their tags on the CDB like any other station,
-then counts down the `branch` latency and compares. Branches produce no value,
-so they never use the CDB and never compete for it.
+All integer instructions, branches included, are handled by the **integer
+reservation stations** (`INT1..INTn`, the same pool as ADDI/SUBI). A branch takes
+a free `INT` station at issue (or stalls if none is free), reads its two
+integer operands or waits for their tags on the CDB, then counts down the
+`branch` latency and compares. A branch has no destination, so the ALU skips it
+and it never uses the CDB or competes for it. Its station is freed as soon as
+it resolves.
 
 ## 4. Our approach to the outcome: follow the prediction, don't execute past it
 
@@ -65,21 +69,21 @@ instruction is ever issued. A mispredict there just redirects the PC.
 
 ### Keeping the checkpoint correct
 
-Example (branch predicted not taken, but taken):
+Example (branch predicted taken, but not taken, so the wrong path is the target):
 
 ```
 ADD.D F1, F2, F3     ; ADD1, older than the branch
-BEQ   R0, R0, L      ; mispredicted
-SUB.D F1, F4, F5     ; ADD2, wrong path
+BNE   R1, R1, L      ; mispredicted
+L: SUB.D F1, F4, F5  ; ADD2, wrong path
 ```
 
 | Cycle | Event | F1 status | F1 value |
 |---|---|---|---|
 | 1 | ADD.D issues | ADD1 | old |
-| 2 | BEQ issues; checkpoint = "F1 waits for ADD1" | ADD1 | old |
+| 2 | BNE issues; checkpoint = "F1 waits for ADD1" | ADD1 | old |
 | 3 | SUB.D (wrong path) issues and renames F1 | ADD2 | old |
 | 7 | ADD1 broadcasts 5.0; the register file ignores it (F1 says ADD2) | ADD2 | old |
-| 8 | BEQ resolves: mispredict, flush | ? | ? |
+| 8 | BNE resolves: mispredict, flush | ? | ? |
 
 A frozen checkpoint would put back "F1 waits for ADD1". ADD1 is already gone, so
 F1 would wait forever. To prevent that, **every CDB broadcast is also applied to
@@ -108,6 +112,27 @@ blocks entries behind an unresolved branch):
 clashes, because independence cannot be proven until the address is computed.
 Loads never block other loads.
 
+How this follows Lecture 13, Part 2 (slides 26–34):
+
+* Slides 27–29 name the three hazards: load → store swapped = WAR, store → load
+  swapped = RAW, store → store swapped = WAW. These are the three rows above.
+* Slide 30: a load must wait for uncompleted earlier stores with the same
+  effective address. Slide 31: a store must wait for uncompleted earlier loads
+  and stores with the same effective address. These are exactly our rules.
+  "Uncompleted" = a store still in the store buffer, or a load that has not
+  read its value yet.
+* Slides 32–34: after an entry computes its effective address, the A fields of
+  the active stores (for a load), or of the active loads and stores (for a
+  store), are checked. On a match the entry does not go to memory yet. Our
+  check runs at the same point: address known, before the cache access starts.
+* Slide 32 also computes effective addresses in program order, so an older
+  access's address is always known when a younger one is checked. We get the
+  same guarantee by treating an older entry with no address yet as a clash.
+* "Same effective address" is checked as overlapping byte ranges. For two
+  8-byte accesses at the same address, as in the slide 26 example (all four
+  accesses at address 20), this is the same as an address match. It also
+  catches partial overlaps such as `S.D` at 16 and `LW` at 20.
+
 ## 6. Integration notes
 
 * The engine's issue sequence number is the branch's `sequence` and must also
@@ -118,3 +143,5 @@ Loads never block other loads.
   `make_memory_gate(engine.recovery)` as `can_execute_fn`.
 * Stats are keyed by PC, so in a loop each iteration overwrites the previous
   one's row. Branches record issue/execute but no write-back.
+* Config: branches have their own `branch` latency but no station pool of their
+  own; the `int` station count covers ADDI, SUBI, BNE and BEQ together.

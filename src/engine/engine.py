@@ -85,7 +85,7 @@ class TomasuloEngine:
                 {"index": index, "pc": instruction.pc, "text": _format(instruction)}
                 for index, instruction in enumerate(self.program)
             ),
-            stations=tuple(_station_view(station) for station in self._all_stations()),
+            stations=tuple(_station_view(station) for station in self.issue_stage.stations),
             load_buffer=tuple(self.memory_unit.snapshot()["load_buffers"]),
             store_buffer=tuple(self.memory_unit.snapshot()["store_buffers"]),
             registers={
@@ -114,9 +114,12 @@ class TomasuloEngine:
             self.fp_registers, self.int_registers, self.config.station_counts()
         )
         self.execution = ExecutionUnit(self.config.execution_latencies())
-        self.predictor = TwoBitPredictor(self.config.branch_entries)
+        self.predictor = TwoBitPredictor()
+        # Branches share the integer reservation stations with ADDI/SUBI.
         self.branch_unit = BranchUnit(
-            self.int_registers, self.config.branch_stations(), self.config.branch_latency()
+            self.int_registers,
+            [station for station in self.issue_stage.stations if station.unit == "int"],
+            self.config.branch_latency(),
         )
         self.recovery = RecoveryManager(self.fp_registers, self.int_registers)
         self.memory = Memory(size=self.config.memory_size)
@@ -177,7 +180,6 @@ class TomasuloEngine:
 
         registers = self.fp_registers if destination.startswith("F") else self.int_registers
         registers.write_if_current(destination, tag, value)
-        self.branch_unit.capture(tag, value)
         self.memory_unit.snoop_cdb(tag, value)
         # A wrong-path rename can make write_if_current skip this value, so the
         # checkpoint needs it too or a flush would restore a stale register.
@@ -241,8 +243,8 @@ class TomasuloEngine:
         outcomes = self.branch_unit.step(
             lambda sequence: not self.recovery.is_speculative(sequence)
         )
-        for station in self.branch_unit.stations:
-            if station.busy and station.executing and station.name not in self._exec_started:
+        for station in self.branch_unit.active_stations():
+            if station.executing and station.name not in self._exec_started:
                 self._exec_started.add(station.name)
                 self.stats.record_exec_start(station.instruction.pc, self.cycle)
         for outcome in outcomes:
@@ -251,7 +253,7 @@ class TomasuloEngine:
             self._exec_started.discard(outcome.tag)
             self.stats.record_exec_start(pc, self.cycle)
             self.stats.record_exec_end(pc, self.cycle)
-            self.predictor.update(pc, outcome.taken)
+            self.predictor.update(outcome.taken)
             if not outcome.mispredicted:
                 self.recovery.confirm(outcome.sequence)
                 continue
@@ -261,30 +263,24 @@ class TomasuloEngine:
             break
 
     def _flush_entries(self) -> list[tuple[int, str, object]]:
-        entries = []
-        for station in self.issue_stage.stations:
-            if station.busy and station.name in self._issue_order:
-                entries.append((
-                    self._issue_order[station.name],
-                    station.name,
-                    lambda station=station: self._squash(station, station.clear),
-                ))
-        for station in self.branch_unit.stations:
-            if station.busy:
-                entries.append((
-                    self.branch_unit.sequence_of(station),
-                    station.name,
-                    lambda station=station: self._squash(
-                        station, lambda: self.branch_unit.clear(station)
-                    ),
-                ))
-        return entries
+        return [
+            (
+                self._issue_order[station.name],
+                station.name,
+                lambda station=station: self._squash(station),
+            )
+            for station in self.issue_stage.stations
+            if station.busy and station.name in self._issue_order
+        ]
 
-    def _squash(self, station: ReservationStation, clear) -> None:
+    def _squash(self, station: ReservationStation) -> None:
         self._issue_order.pop(station.name, None)
         self._pending.pop(station.name, None)
         self._exec_started.discard(station.name)
-        clear()
+        if self.branch_unit.holds_branch(station):
+            self.branch_unit.clear(station)
+        else:
+            station.clear()
 
     def _issue_stage(self) -> bool:
         self._redirect = None
@@ -380,7 +376,9 @@ class TomasuloEngine:
     def _issue_branch(self, instruction: Instruction, opcode: str) -> bool:
         """Issue a branch and follow its prediction (see src/branch/recovery.py)."""
         if not self.branch_unit.stations or self.branch_unit.latency is None:
-            self._fail(f"{opcode} at pc {instruction.pc} needs branch stations and a branch latency")
+            self._fail(
+                f"{opcode} at pc {instruction.pc} needs integer stations and a branch latency"
+            )
             return False
         try:
             self.branch_unit.validate(instruction)
@@ -391,7 +389,7 @@ class TomasuloEngine:
         if target_index > len(self.program):
             self._fail(f"{opcode} at pc {instruction.pc} jumps outside the program")
             return False
-        predicted_taken = self.predictor.predict(instruction.pc)
+        predicted_taken = self.predictor.predict()
         sequence = self._next_sequence
         station = self.branch_unit.issue(instruction, sequence, predicted_taken)
         if station is None:
@@ -412,11 +410,8 @@ class TomasuloEngine:
         if issued:
             self.pc = self._redirect if self._redirect is not None else self.pc + 1
 
-    def _all_stations(self) -> list[ReservationStation]:
-        return [*self.issue_stage.stations, *self.branch_unit.stations]
-
     def _any_station_busy(self) -> bool:
-        if any(station.busy for station in self._all_stations()):
+        if any(station.busy for station in self.issue_stage.stations):
             return True
         return any(
             entry.busy

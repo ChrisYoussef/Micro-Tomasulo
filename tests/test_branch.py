@@ -1,67 +1,77 @@
 import unittest
 
 from src.branch import BranchUnit, RecoveryManager, TwoBitPredictor
-from src.issue.issue_stage import Instruction, IssueStage, RegisterFile
+from src.execute.alu import ExecutionUnit
+from src.issue.issue_stage import (
+    Instruction,
+    IssueStage,
+    RegisterFile,
+    ReservationStation,
+)
 
 
 def registers(prefix, values=None):
     return RegisterFile.create([f"{prefix}{i}" for i in range(8)], values)
 
 
-class PredictorTests(unittest.TestCase):
-    def test_counter_saturates_and_flips_after_two_wrong_guesses(self):
-        predictor = TwoBitPredictor(entries=4, initial_state=1)
-        self.assertFalse(predictor.predict(0))
-        predictor.update(0, taken=True)  # 1 -> 2
-        self.assertTrue(predictor.predict(0))
-        predictor.update(0, taken=True)  # 2 -> 3
-        predictor.update(0, taken=True)  # stays 3
-        self.assertEqual(predictor.counters[0], 3)
-        predictor.update(0, taken=False)  # 3 -> 2, still taken
-        self.assertTrue(predictor.predict(0))
-        predictor.update(0, taken=False)  # 2 -> 1
-        self.assertFalse(predictor.predict(0))
-        predictor.update(0, taken=False)
-        predictor.update(0, taken=False)
-        self.assertEqual(predictor.counters[0], 0)
+def int_pool(count=1):
+    return [ReservationStation(f"INT{i + 1}", "int") for i in range(count)]
 
-    def test_index_uses_word_pc_modulo_table_size(self):
-        predictor = TwoBitPredictor(entries=4)
-        self.assertEqual(predictor.index(0), 0)
-        self.assertEqual(predictor.index(12), 3)
-        self.assertEqual(predictor.index(16), 0)  # aliases with pc 0
-        predictor.update(12, taken=True)
-        self.assertEqual(predictor.counters, [1, 1, 1, 2])
+
+class PredictorTests(unittest.TestCase):
+    def test_bits_start_at_11_and_predict_taken(self):
+        predictor = TwoBitPredictor()
+        self.assertEqual(predictor.bits, "11")
+        self.assertTrue(predictor.predict())
+
+    def test_standard_state_diagram(self):
+        predictor = TwoBitPredictor()
+        steps = [
+            (False, "10", True),   # 11 -> 10, still predicts taken
+            (False, "01", False),  # 10 -> 01, flips to not taken
+            (False, "00", False),
+            (False, "00", False),  # saturates at 00
+            (True, "01", False),
+            (True, "10", True),
+            (True, "11", True),
+            (True, "11", True),    # saturates at 11
+        ]
+        for taken, bits, prediction in steps:
+            predictor.update(taken)
+            self.assertEqual((predictor.bits, predictor.predict()), (bits, prediction))
 
     def test_snapshot_and_validation(self):
-        snapshot = TwoBitPredictor(entries=2, initial_state=2).snapshot()
-        self.assertEqual(snapshot[0]["state"], "weakly taken")
-        self.assertEqual(snapshot[1]["prediction"], "taken")
-        for bad in ({"entries": 0}, {"initial_state": 4}, {"initial_state": True}):
+        [view] = TwoBitPredictor(initial_state=2).snapshot()
+        self.assertEqual(
+            view,
+            {"bits": "10", "counter": 2, "state": "weakly taken", "prediction": "taken"},
+        )
+        for bad in (4, -1, True, 1.0):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                TwoBitPredictor(**bad)
+                TwoBitPredictor(bad)
 
 
 class BranchUnitTests(unittest.TestCase):
     def test_bne_waits_for_tag_then_resolves_after_latency(self):
         ints = registers("R", {"R2": 3})
-        ints.rename("R1", "INT1")
-        unit = BranchUnit(ints, count=1, latency=2)
+        ints.rename("R1", "INT2")
+        unit = BranchUnit(ints, int_pool(), latency=2)
         bne = Instruction("BNE", None, "R1", "R2", immediate=8, pc=20)
         station = unit.issue(bne, sequence=5, predicted_taken=True)
-        self.assertEqual(station.tag1, "INT1")
+        self.assertEqual((station.name, station.tag1), ("INT1", "INT2"))
 
         self.assertEqual(unit.step(lambda _: True), [])  # still waiting on R1
-        unit.capture("INT1", 1)
+        station.capture("INT2", 1)  # CDB broadcast
         self.assertEqual(unit.step(lambda _: True), [])  # first of two cycles
         [outcome] = unit.step(lambda _: True)
         self.assertTrue(outcome.taken)
         self.assertFalse(outcome.mispredicted)
         self.assertEqual((outcome.next_pc, outcome.sequence), (8, 5))
         self.assertFalse(station.busy)
+        self.assertFalse(unit.holds_branch(station))
 
     def test_beq_not_taken_falls_through_and_reports_mispredict(self):
-        unit = BranchUnit(registers("R", {"R1": 1, "R2": 2}), count=1, latency=1)
+        unit = BranchUnit(registers("R", {"R1": 1, "R2": 2}), int_pool(), latency=1)
         unit.issue(Instruction("BEQ", None, "R1", "R2", immediate=0, pc=12), 0, True)
         [outcome] = unit.step(lambda _: True)
         self.assertFalse(outcome.taken)
@@ -69,14 +79,14 @@ class BranchUnitTests(unittest.TestCase):
         self.assertEqual(outcome.next_pc, 16)
 
     def test_branch_does_not_start_while_gate_says_no(self):
-        unit = BranchUnit(registers("R"), count=1, latency=1)
+        unit = BranchUnit(registers("R"), int_pool(), latency=1)
         station = unit.issue(Instruction("BEQ", None, "R0", "R0", immediate=0), 3, False)
         self.assertEqual(unit.step(lambda _: False), [])
         self.assertFalse(station.executing)
         self.assertEqual(len(unit.step(lambda _: True)), 1)
 
     def test_full_pool_stalls_and_bad_branches_are_rejected(self):
-        unit = BranchUnit(registers("R"), count=1, latency=1)
+        unit = BranchUnit(registers("R"), int_pool(), latency=1)
         self.assertIsNotNone(unit.issue(Instruction("BNE", None, "R0", "R1", immediate=0), 0, False))
         self.assertIsNone(unit.issue(Instruction("BNE", None, "R0", "R1", immediate=0), 1, False))
         bad = [
@@ -90,6 +100,20 @@ class BranchUnitTests(unittest.TestCase):
         for instruction in bad:
             with self.subTest(instruction=instruction), self.assertRaises(ValueError):
                 unit.validate(instruction)
+
+    def test_branch_shares_integer_stations_with_addi(self):
+        """Spec: integer ops AND branches use the integer reservation stations."""
+        ints = registers("R")
+        issue = IssueStage(registers("F"), ints, {"add": 0, "mul": 0, "int": 2})
+        unit = BranchUnit(ints, issue.stations, latency=1)
+        branch = unit.issue(Instruction("BNE", None, "R0", "R1", immediate=0), 0, False)
+        addi = issue.issue(Instruction("ADDI", "R2", "R0", immediate=1))
+        self.assertEqual((branch.name, addi.name), ("INT1", "INT2"))
+        self.assertIsNone(issue.issue(Instruction("ADDI", "R3", "R0", immediate=1)))
+        # The ALU skips the branch (no destination) and only runs the ADDI.
+        results = ExecutionUnit({"int": 1}).step(issue.stations)
+        self.assertEqual([result.tag for result in results], ["INT2"])
+        self.assertFalse(branch.executing)
 
 
 class RecoveryTests(unittest.TestCase):
