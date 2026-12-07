@@ -14,7 +14,7 @@ Out-of-order execution simulator implementing Tomasulo's algorithm with:
 
 | Person | Module |
 |--------|--------|
-| 1 | Parser, In-order frontend, Test programs |
+| 1 | Parser, fetch queue, test programs + `run_tests.py`, GUI controls (config panel, toolbar, Load program), final report |
 | 2 | Issue stage, Reservation stations, ALU execution, Register files |
 | 3 | CDB, Writeback, Engine main loop, Config, Stats |
 | 4 | Memory system, Cache, Load/Store buffers |
@@ -55,6 +55,23 @@ tests/              # Unit + integration tests
 programs/           # Test assembly programs
 ```
 
+## Assembly format
+
+Lecture format, one instruction per line (full details in `src/parser/parser.py`):
+
+```
+ADDI R1, R0, #0        ; immediates: #8, 8, #-4, #0x10
+LOOP:                  ; label alone or before an instruction
+L.D  F0, 0(R1)         ; also LD / LW (R regs); offsets: 8(R1), -8(R1), (R1)
+MUL.D F2, F0, F4       ; ADD.D SUB.D MUL.D DIV.D
+S.D  F2, 0(R1)         ; also SD / SW
+ADDI R1, R1, #8        ; ADDI / SUBI
+BNE  R1, R2, LOOP      ; BNE / BEQ, target is a label
+```
+
+Comments: `;`, `//`, or `#` not followed by a number. PCs are byte addresses
+(instruction *i* is at `4*i`). Syntax errors give the line number.
+
 ## Configuration
 
 All parameters configurable via `Config` class or GUI:
@@ -87,4 +104,6 @@ Each module has unit tests. Integration tests run full programs:
 - `war_hazard.asm` - Write-after-read
 - `waw_hazard.asm` - Write-after-write
 
-Run with `python run_tests.py` to verify cycle counts.
+Run with `python run_tests.py` (add `--verbose` for the timing tables) to compare
+each program with the hand-calculated cycles in `run_tests.py`; the same checks run
+under pytest as `tests/test_programs.py`.
