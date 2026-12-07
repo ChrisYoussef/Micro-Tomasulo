@@ -21,20 +21,51 @@ Out-of-order execution simulator implementing Tomasulo's algorithm with:
 | 5 | Branch predictor, Branch unit, Memory ordering, Mispredict recovery |
 | 6 | GUI, Integration, Report generation |
 
-## Quick Start
+## Setup (once)
+
+Needs Python 3.11–3.14. PySide6 has no wheels for Python 3.15 yet, so on a Mac with
+Homebrew use `python3.14` explicitly.
 
 ```bash
-# Install dependencies
+cd Micro-Tomasulo
+python3.14 -m venv .venv          # Windows: py -3.14 -m venv .venv
+source .venv/bin/activate         # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+```
 
-# Run tests
-python -m pytest tests/ -v
+Activate the environment again (`source .venv/bin/activate`) in every new terminal.
+Do not commit `.venv/` (it is in `.gitignore`).
 
-# Run test programs with cycle verification
-python run_tests.py --verbose
+## Running
 
-# Run GUI
-python -m src.gui.main
+```bash
+python -m src.gui.main            # the simulator window
+python run_tests.py               # check the programs against hand-calculated cycles
+python run_tests.py --verbose     # ... and print each timing table
+python run_tests.py raw_hazard    # just one program
+python -m pytest                  # every unit test (GUI tests run without a window)
+```
+
+## Using the GUI
+
+1. **Load program…** (left panel) and pick a file from `programs/`. Syntax errors
+   show the line number, and the previous program stays loaded.
+2. Set the parameters in the **Machine** tab (mode, latencies, station/buffer sizes,
+   cache) and the **Initial registers** tab. Mistakes are listed in red under the
+   form as you type.
+3. Press **Apply configuration**: the button shows `*` while edits are unapplied.
+4. Use the toolbar: **Step** (or Space) for one cycle, **Run**/**Pause** to animate
+   at the chosen ms/cycle, **Run to end**, and **Reset** to return to cycle 0.
+5. **Export report…** saves the configuration, statistics and timing table.
+
+Quick check against the hand calculations: load `programs/war_hazard.asm`, set
+F2=2, F3=3, F5=5, F6=6, F7=7 in **Initial registers**, then Apply and **Run to
+end**. The run should take 8 cycles and leave F4 = 11.
+
+## Testing the GUI without a window
+
+```bash
+QT_QPA_PLATFORM=offscreen python -m pytest tests/test_gui_controls.py -v
 ```
 
 ## Project Structure
