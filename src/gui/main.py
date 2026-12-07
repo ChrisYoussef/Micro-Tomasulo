@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.engine import Snapshot, TomasuloEngine
+from src.parser import ParseError, parse_program_file
 
 from .controls import ConfigPanel, RunControls
 from .mock_engine import DEMO_PROGRAM, demo_config
@@ -51,11 +52,15 @@ class MainWindow(QMainWindow):
         self.program = list(DEMO_PROGRAM)
 
         self.config_panel = ConfigPanel(self.config)
+        self.config_panel.changed.connect(self._config_edited)
         self.run_controls = RunControls()
         self.run_controls.step_requested.connect(self.step)
         self.run_controls.run_requested.connect(self.start_run)
         self.run_controls.pause_requested.connect(self.pause)
+        self.run_controls.run_to_end_requested.connect(self.run_to_end)
         self.run_controls.reset_requested.connect(self.reset)
+        self.run_controls.speed_changed.connect(lambda ms: self.timer.setInterval(ms))
+        self.run_controls.set_program_name("built-in demo", len(self.program))
 
         dock = QDockWidget("Configuration", self)
         dock_body = QWidget()
@@ -64,6 +69,7 @@ class MainWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.config_panel)
         dock_layout.addWidget(scroll)
+        self.buttons: dict[str, QPushButton] = {}
         for caption, slot in (
             ("Apply configuration", self.apply_config),
             ("Load program...", self.load_program),
@@ -72,6 +78,7 @@ class MainWindow(QMainWindow):
             button = QPushButton(caption)
             button.clicked.connect(slot)
             dock_layout.addWidget(button)
+            self.buttons[caption] = button
         dock.setWidget(dock_body)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
 
@@ -102,7 +109,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self.timer = QTimer(self)
-        self.timer.setInterval(300)
+        self.timer.setInterval(self.run_controls.speed.value())
         self.timer.timeout.connect(self.step)
         self.refresh(self.engine.snapshot())
 
@@ -125,9 +132,20 @@ class MainWindow(QMainWindow):
     def refresh(self, snapshot: Snapshot) -> None:
         for panel in self._panels():
             panel.update_snapshot(snapshot)
-        state = "halted" if snapshot.halted else "running"
-        self.run_controls.status.setText(
-            f"cycle {snapshot.cycle}  |  {snapshot.mode}  |  {state}"
+        if snapshot.note:
+            state = f"stopped: {snapshot.note}"
+        elif snapshot.halted:
+            state = "finished" if snapshot.cycle else "empty program"
+        else:
+            state = "ready" if snapshot.cycle == 0 else "running"
+        self.run_controls.set_status(snapshot.cycle, snapshot.mode, state)
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        self.run_controls.set_state(
+            has_program=bool(self.program),
+            running=self.timer.isActive(),
+            halted=self.engine.halted,
         )
 
     def step(self) -> None:
@@ -142,41 +160,73 @@ class MainWindow(QMainWindow):
     def start_run(self) -> None:
         if not self.engine.halted:
             self.timer.start()
+            self._update_buttons()
 
     def pause(self) -> None:
         self.timer.stop()
+        self._update_buttons()
+
+    def run_to_end(self) -> None:
+        self.pause()
+        self.refresh(self.engine.run())
 
     def reset(self) -> None:
         self.pause()
         self.engine.reset()
         self.refresh(self.engine.snapshot())
 
-    def apply_config(self) -> None:
+    def _config_edited(self) -> None:
+        self.buttons["Apply configuration"].setText("Apply configuration *")
+
+    def apply_config(self) -> bool:
+        """Validate the form and restart the loaded program with it."""
         try:
             config = self.config_panel.build_config()
         except ValueError as exc:
             QMessageBox.warning(self, "Invalid configuration", str(exc))
-            return
+            return False
+        problems = self.config_panel.check_program(self.program)
+        if problems:
+            QMessageBox.warning(self, "Configuration does not fit the program", "\n".join(problems))
+            return False
+        self.pause()
         self.config = config
         self.engine = TomasuloEngine(config)
         self.engine.load_program(self.program)
+        self.buttons["Apply configuration"].setText("Apply configuration")
         self.refresh(self.engine.snapshot())
+        return True
 
     def load_program(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Load assembly program", "programs", "Assembly (*.asm *.s);;All files (*)"
+            self, "Load assembly program", "programs", "Assembly (*.asm *.s *.txt);;All files (*)"
         )
-        if not path:
-            return
+        if path:
+            self.open_program(path)
+
+    def open_program(self, path: str | Path) -> bool:
+        """Parse ``path`` and restart the engine on it; errors go to a dialog."""
         try:
-            instructions = _parse(path)
-        except (ImportError, RuntimeError, OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Cannot load program", str(exc))
-            return
-        self.program = list(instructions)
+            program = parse_program_file(path, register_count=self.config.fp_registers)
+        except ParseError as exc:
+            QMessageBox.warning(self, "Syntax error", f"{Path(path).name}, {exc}")
+            return False
+        except (OSError, UnicodeDecodeError) as exc:
+            QMessageBox.warning(self, "Cannot read file", str(exc))
+            return False
+        problems = self.config_panel.check_program(program.instructions)
+        if problems:
+            QMessageBox.warning(
+                self, "Configuration does not fit the program",
+                "\n".join(problems) + "\n\nChange the sizes and press Apply configuration.",
+            )
+        self.pause()
+        self.program = program.instructions
         self.engine = TomasuloEngine(self.config)
         self.engine.load_program(self.program)
+        self.run_controls.set_program_name(Path(path).name, len(program))
         self.refresh(self.engine.snapshot())
+        return True
 
     def export_report(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save report", "report.txt", "Text (*.txt)")
@@ -184,18 +234,6 @@ class MainWindow(QMainWindow):
             return
         snapshot = self.engine.snapshot()
         Path(path).write_text(build_report(self.config, snapshot), encoding="utf-8")
-
-
-def _parse(path: str):
-    """Person 1 owns the parser; this only calls it if it exists."""
-    from src.parser import parser as parser_module
-
-    function = getattr(parser_module, "parse_file", None) or getattr(
-        parser_module, "parse", None
-    )
-    if function is None:
-        raise RuntimeError("Parser not implemented yet (Person 1)")
-    return function(path)
 
 
 def main() -> int:
