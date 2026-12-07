@@ -7,7 +7,8 @@ hands the outside world an immutable ``Snapshot``; nothing reads engine internal
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 
 from src.branch import BRANCH_OPCODES, BranchUnit, RecoveryManager, TwoBitPredictor
@@ -18,6 +19,7 @@ from src.issue.issue_stage import Instruction, IssueStage, RegisterFile, Reserva
 from src.memory.data_cache import DataCache
 from src.memory.load_store_buffers import MemoryUnit
 from src.memory.memory import Memory
+from src.writeback import Candidate, arbitrate, grabbers, write_register
 
 from .config import Config
 from .snapshot import Snapshot
@@ -49,27 +51,44 @@ class TomasuloEngine:
         self.halted = not program
 
     def step(self) -> Snapshot:
+        self._advance()
+        return self.snapshot()
+
+    def _advance(self) -> None:
+        """One clock cycle, without building a snapshot (run() uses it directly)."""
         if self.halted:
-            return self.snapshot()
+            return
 
         self.cycle += 1
         self.broadcast = None
+        # el 2 sets dol bto3 el cycle di bas (timing rule: el CDB bya5od cycle):
+        # _woken = sequences 5adet value men el CDB delwa2ty -> yebda2o execute el cycle el gaya
+        # _freed = stations/buffers fadyet delwa2ty -> issue feeha el cycle el gaya
+        self._woken = set()
+        self._freed = set()
 
-        self._writeback_stage()
-        self._execute_stage()
-        self._memory_stage()
-        self._branch_stage()
-        issued = self._issue_stage()
-        self._fetch_stage(issued)
+        try:
+            self._writeback_stage()
+            self._execute_stage()
+            self._memory_stage()
+            self._branch_stage()
+            issued = self._issue_stage()
+            self._fetch_stage(issued)
+        except Exception as exc:  # noqa: BLE001
+            # el program 3amal 7aga mamnoo3a (address barra el memory, DIV.D 3ala 0, ...):
+            # nwa2af el simulation b message badal ma el GUI ye2a3
+            self._fail(f"Cycle {self.cycle}: {exc}")
+            return
         self.stats.tick()
 
         if self.pc >= len(self.program) and not self._any_station_busy():
             self.halted = True
-        return self.snapshot()
 
     def run(self) -> Snapshot:
+        # men gheir snapshot kol cycle: el snapshot feeh kol el rows, fa law 3amalnah kol
+        # cycle el run el tawil bey2a bati2 gedan
         while not self.halted:
-            self.step()
+            self._advance()
             if self.cycle > CYCLE_LIMIT:
                 self._fail(f"Cycle limit {CYCLE_LIMIT} reached near pc {self.pc}")
                 break
@@ -153,39 +172,73 @@ class TomasuloEngine:
         self._load_dest: dict[str, str] = {}
         self._exec_started: set[str] = set()
         self._next_sequence = 0
+        self._woken: set[int] = set()
+        self._freed: set[str] = set()
 
     def _writeback_stage(self) -> None:
-        """Publish one result per cycle; the oldest issue sequence wins the CDB."""
-        candidates: list[tuple[int, str, object]] = [
-            (self._issue_order.get(tag, 0), "alu", result)
+        """Publish one result per cycle on the CDB (see src/writeback/).
+
+        ALU results and finished loads all compete for the ONE bus; the oldest
+        issue sequence wins and the others wait for the next cycle.
+        """
+        candidates = [
+            Candidate(
+                self._issue_order.get(tag, 0),
+                tag,
+                result.value,
+                result.destination or "",
+                result.instruction.pc,
+            )
             for tag, result in self._pending.items()
         ]
-        for _, tag, value in self.memory_unit.get_ready_loads():
-            candidates.append((self._issue_order.get(tag, 0), "load", (tag, value)))
-        if not candidates:
+        for sequence, tag, value in self.memory_unit.get_ready_loads():
+            candidates.append(
+                Candidate(
+                    sequence,
+                    tag,
+                    value,
+                    self._load_dest.get(tag, ""),
+                    self._tag_pc.get(tag, 0),
+                    is_load=True,
+                )
+            )
+        winner, losers = arbitrate(candidates)
+        if winner is None:
             return
+        if losers:
+            self.stats.record_cdb_conflict()
+        tag, value = winner.tag, winner.value
 
-        _, kind, payload = min(candidates, key=lambda item: item[0])
-        if kind == "alu":
-            result = payload
-            tag = result.tag
-            destination = result.destination or ""
-            value = result.value
-            self.issue_stage.receive_broadcast(tag, value)
-        else:
-            tag, value = payload
-            destination = self._load_dest.get(tag, "")
+        # Timing rule: men byosta5dem el value di yebda2 el cycle el gaya, mesh delwa2ty.
+        # Lazem net3arraf 3aleihom ABL el broadcast (ba3do el tag1/tag2 bytemsa7o).
+        self._woken = grabbers(
+            tag,
+            self.issue_stage.stations,
+            self._issue_order,
+            (*self.memory_unit.load_buffers, *self.memory_unit.store_buffers),
+        )
+        # el station/buffer elly katab fadi delwa2ty, bas el reuse el cycle el gaya
+        self._freed = {tag}
+
+        if winner.is_load:
             self.memory_unit.complete_load(tag)
             self._wake(tag, value)
-
-        registers = self.fp_registers if destination.startswith("F") else self.int_registers
-        registers.write_if_current(destination, tag, value)
+        else:
+            self.issue_stage.receive_broadcast(tag, value)
+        write_register(winner.destination, tag, value, self.fp_registers, self.int_registers)
         self.memory_unit.snoop_cdb(tag, value)
         # A wrong-path rename can make write_if_current skip this value, so the
         # checkpoint needs it too or a flush would restore a stale register.
         self.recovery.on_broadcast(tag, value)
-        self.stats.record_writeback(self._tag_pc.get(tag, 0), self.cycle)
-        self.broadcast = {"tag": tag, "destination": destination, "value": value}
+        self.stats.record_writeback(winner.pc, self.cycle, winner.sequence)
+        self.broadcast = {
+            "tag": tag,
+            "destination": winner.destination,
+            "value": value,
+            "grabbed_by": sorted(self._woken),
+            # el 5asraneen: 5elso bas mestanyeen dorhom 3al CDB
+            "waiting": [loser.tag for loser in losers],
+        }
         self._forget(tag)
 
     def _wake(self, tag: str, value: object) -> None:
@@ -208,30 +261,53 @@ class TomasuloEngine:
                 station.busy
                 and self.recovery.is_speculative(self._issue_order.get(station.name, -1))
             )
+            # law lessa wa5ed el operand men el CDB el cycle di, yestanna cycle
+            and self._issue_order.get(station.name, -1) not in self._woken
         ]
-        results = self.execution.step(runnable)
+        # Kol station lewa7dha 3ashan kol opcode leeh latency (MUL.D 10, DIV.D 40):
+        # el ALU bey2ra el latency bel unit bas, fa ne7ot latency el opcode fel unit
+        # abl ma n3mel step lel station di (men gheir ma ne8ayar file el ALU)
+        results = []
+        for station in runnable:
+            if station.busy and station.instruction is not None:
+                latency = self.config.latency_of(station.instruction.opcode, station.unit)
+                if latency is not None:
+                    self.execution.latencies[station.unit] = latency
+            results.extend(self.execution.step([station]))
         self._pending = {result.tag: result for result in results}
         for station in self.issue_stage.stations:
             if station.busy and station.executing and station.name not in self._exec_started:
                 self._exec_started.add(station.name)
-                self.stats.record_exec_start(station.instruction.pc, self.cycle)
+                self.stats.record_exec_start(
+                    station.instruction.pc, self.cycle, self._issue_order.get(station.name)
+                )
         for result in results:
-            self.stats.record_exec_end(result.instruction.pc, self.cycle)
+            self.stats.record_exec_end(
+                result.instruction.pc, self.cycle, self._issue_order.get(result.tag)
+            )
 
     def _memory_stage(self) -> None:
         """Advance the load/store buffers; address clashes decide who may start."""
-        events = self.memory_unit.step_execute(self.cycle, self._memory_gate)
+        events = self.memory_unit.step_execute(self.cycle, self._may_access_memory)
         for inst_id in events["started"]:
-            self.stats.record_exec_start(self._sequence_pc.get(inst_id, 0), self.cycle)
+            self.stats.record_exec_start(self._sequence_pc.get(inst_id, 0), self.cycle, inst_id)
         for inst_id in events["finished_loads"]:
-            self.stats.record_exec_end(self._sequence_pc.get(inst_id, 0), self.cycle)
+            self.stats.record_exec_end(self._sequence_pc.get(inst_id, 0), self.cycle, inst_id)
         for inst_id in events["finished_stores"]:
             pc = self._sequence_pc.get(inst_id, 0)
-            self.stats.record_exec_end(pc, self.cycle)
-            self.stats.record_writeback(pc, self.cycle)
+            self.stats.record_exec_end(pc, self.cycle, inst_id)
+            self.stats.record_writeback(pc, self.cycle, inst_id)
             tag = self._sequence_tag.pop(inst_id, None)
             if tag is not None:
                 self._forget(tag)
+                # el store buffer fadi delwa2ty, bas el reuse el cycle el gaya
+                self._freed.add(tag)
+
+    def _may_access_memory(self, entry, load_buffers, store_buffers) -> bool:
+        # law lessa wa5ed el base aw el value men el CDB el cycle di, yestanna cycle
+        if entry.inst_id in self._woken:
+            return False
+        return self._memory_gate(entry, load_buffers, store_buffers)
 
     def _branch_stage(self) -> None:
         """Execute branches, train the predictor, and confirm or flush.
@@ -241,23 +317,32 @@ class TomasuloEngine:
         issue, so the correct path starts issuing this same cycle.
         """
         outcomes = self.branch_unit.step(
+            # el branch bardo: law R register lessa gai men el CDB el cycle di, yestanna cycle
             lambda sequence: not self.recovery.is_speculative(sequence)
+            and sequence not in self._woken
         )
         for station in self.branch_unit.active_stations():
             if station.executing and station.name not in self._exec_started:
                 self._exec_started.add(station.name)
-                self.stats.record_exec_start(station.instruction.pc, self.cycle)
+                self.stats.record_exec_start(
+                    station.instruction.pc, self.cycle, self._issue_order.get(station.name)
+                )
         for outcome in outcomes:
             pc = outcome.instruction.pc
             self._issue_order.pop(outcome.tag, None)
             self._exec_started.discard(outcome.tag)
-            self.stats.record_exec_start(pc, self.cycle)
-            self.stats.record_exec_end(pc, self.cycle)
+            self.stats.record_exec_start(pc, self.cycle, outcome.sequence)
+            self.stats.record_exec_end(pc, self.cycle, outcome.sequence)
+            # el branch malhash CDB: 5elset hena (bte2ra fel IPC)
+            self.stats.record_resolved(pc, outcome.sequence)
+            # el INT station fadyet delwa2ty, bas el reuse el cycle el gaya
+            self._freed.add(outcome.tag)
             self.predictor.update(outcome.taken)
             if not outcome.mispredicted:
                 self.recovery.confirm(outcome.sequence)
                 continue
             self.stats.record_mispredict()
+            self._mark_flushed_memory(outcome.sequence)
             self.recovery.flush(outcome.sequence, self._flush_entries(), self.memory_unit)
             self.pc = outcome.next_pc // INSTRUCTION_BYTES
             break
@@ -273,7 +358,20 @@ class TomasuloEngine:
             if station.busy and station.name in self._issue_order
         ]
 
+    def _mark_flushed_memory(self, branch_sequence: int) -> None:
+        # el loads/stores elly gat ba3d el branch hatetshal (recovery -> flush_after):
+        # ne3lem el rows "flushed" w nenseehom abl ma yetshalo
+        for entry in (*self.memory_unit.load_buffers, *self.memory_unit.store_buffers):
+            if entry.busy and entry.inst_id > branch_sequence:
+                self.stats.record_flush(entry.inst_id)
+                self._sequence_tag.pop(entry.inst_id, None)
+                self._forget(entry.tag)
+
     def _squash(self, station: ReservationStation) -> None:
+        sequence = self._issue_order.get(station.name)
+        if sequence is not None:
+            # el row yefdal fel table bas ne3lem 3aleih "flushed"
+            self.stats.record_flush(sequence)
         self._issue_order.pop(station.name, None)
         self._pending.pop(station.name, None)
         self._exec_started.discard(station.name)
@@ -296,15 +394,46 @@ class TomasuloEngine:
         if self.config.in_order and self._any_station_busy():
             self.stats.record_stall()
             return False
-        if is_memory:
-            return self._issue_memory(instruction, opcode)
-        if is_branch:
-            return self._issue_branch(instruction, opcode)
+        # el seats elly etfaddet el cycle di ma7gooza le7add el cycle el gaya
+        with self._holding_freed():
+            if is_memory:
+                return self._issue_memory(instruction, opcode)
+            if is_branch:
+                return self._issue_branch(instruction, opcode)
+            return self._issue_alu(instruction)
+
+    @contextmanager
+    def _holding_freed(self) -> Iterator[None]:
+        """Timing rule: a station/buffer freed this cycle is reused NEXT cycle.
+
+        The issue code of the other modules picks any seat that is not busy, so
+        while issue runs we mark this cycle's freed seats busy, then undo it.
+        """
+        held = [
+            seat
+            for seat in (
+                *self.issue_stage.stations,
+                *self.memory_unit.load_buffers,
+                *self.memory_unit.store_buffers,
+            )
+            if not seat.busy and getattr(seat, "name", getattr(seat, "tag", None)) in self._freed
+        ]
+        for seat in held:
+            seat.busy = True
+        try:
+            yield
+        finally:
+            for seat in held:
+                seat.busy = False
+
+    def _issue_alu(self, instruction: Instruction) -> bool:
         station = self.issue_stage.issue(instruction)
         if station is None:
             self.stats.record_stall()
             return False
-        self.stats.record_issue(instruction.pc, self.cycle, _format(instruction))
+        self.stats.record_issue(
+            instruction.pc, self.cycle, _format(instruction), self._next_sequence
+        )
         self._issue_order[station.name] = self._next_sequence
         self._tag_pc[station.name] = instruction.pc
         self._sequence_pc[self._next_sequence] = instruction.pc
@@ -356,6 +485,9 @@ class TomasuloEngine:
                 sequence, opcode, offset, value_base, tag_base
             )
             self._load_dest[tag] = data.upper()
+            # renaming: el register da delwa2ty mestanny el load buffer (zay F0 <- Load1),
+            # 3ashan ay instruction ba3daha (MUL.D F2, F0, F4) testanna el load mesh te2ra 2adim
+            data_registers.rename(data, tag)
         else:
             if not self.memory_unit.has_free_store():
                 self.stats.record_stall()
@@ -365,7 +497,7 @@ class TomasuloEngine:
                 sequence, opcode, offset, value_base, tag_base, value, tag_value
             )
 
-        self.stats.record_issue(instruction.pc, self.cycle, _format(instruction))
+        self.stats.record_issue(instruction.pc, self.cycle, _format(instruction), sequence)
         self._issue_order[tag] = sequence
         self._tag_pc[tag] = instruction.pc
         self._sequence_pc[sequence] = instruction.pc
@@ -396,7 +528,7 @@ class TomasuloEngine:
             self.stats.record_stall()
             return False
         self.recovery.on_branch_issue(sequence)
-        self.stats.record_issue(instruction.pc, self.cycle, _format(instruction))
+        self.stats.record_issue(instruction.pc, self.cycle, _format(instruction), sequence)
         self._issue_order[station.name] = sequence
         self._tag_pc[station.name] = instruction.pc
         self._sequence_pc[sequence] = instruction.pc

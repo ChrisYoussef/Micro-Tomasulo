@@ -55,42 +55,45 @@ cache hit 1, miss penalty 10, 16-byte blocks.
 How the cycles were counted: each cycle runs writeback → execute → memory →
 branch → issue → fetch. An instruction issued in cycle *c* with ready operands
 starts in *c+1*. An operation of latency *L* that starts in *s* ends in *s+L−1*
-and writes back in *s+L*. A waiting station captures a broadcast and starts in
-that same cycle. There is one CDB, and the oldest instruction wins it.
+and writes back in *s+L*. A waiting station captures a broadcast in cycle *t* and
+starts in *t+1* (the CDB takes a cycle, as in the course's Practice Assignment 7),
+and a station freed in cycle *t* takes a new instruction in *t+1*. There is one CDB,
+and the oldest instruction wins it.
 
-**RAW** (`raw_hazard.asm`, F2=2, F3=3, F5=5, F7=7, F9=9): 8 cycles
+**RAW** (`raw_hazard.asm`, F2=2, F3=3, F5=5, F7=7, F9=9): 9 cycles
 
 | # | Instruction | Issue | Execute | Write | Why |
 |---|---|---|---|---|---|
 | 1 | ADD.D F1, F2, F3 | 1 | 2–3 | 4 | |
-| 2 | SUB.D F4, F1, F5 | 2 | 4–5 | 6 | waits for F1 (Q = ADD1) |
-| 3 | MUL.D F6, F1, F7 | 3 | 4–7 | 8 | waits for F1 |
-| 4 | ADD.D F8, F1, F9 | 4 | 5–6 | 7 | issued after F1 was written: no wait |
+| 2 | SUB.D F4, F1, F5 | 2 | 5–6 | 7 | waits for F1 (Q = ADD1), grabs it in 4 |
+| 3 | MUL.D F6, F1, F7 | 3 | 5–8 | 9 | waits for F1, grabs it in 4 |
+| 4 | ADD.D F8, F1, F9 | 4 | 5–6 | 8 | issued after F1 was written: no wait; CDB conflict in 7: the older SUB wins |
 
-**WAR** (`war_hazard.asm`, F2=2, F3=3, F5=5, F6=6, F7=7): 8 cycles. F4 = 11 shows
+**WAR** (`war_hazard.asm`, F2=2, F3=3, F5=5, F6=6, F7=7): 9 cycles. F4 = 11 shows
 that #2 kept the old F5.
 
 | # | Instruction | Issue | Execute | Write | Why |
 |---|---|---|---|---|---|
 | 1 | MUL.D F1, F2, F3 | 1 | 2–5 | 6 | |
-| 2 | ADD.D F4, F1, F5 | 2 | 6–7 | 8 | copied F5 = 5 at issue |
+| 2 | ADD.D F4, F1, F5 | 2 | 7–8 | 9 | copied F5 = 5 at issue; grabs F1 in 6 |
 | 3 | SUB.D F5, F6, F7 | 3 | 4–5 | 7 | CDB conflict in 6: the older MUL wins |
 
-**WAW** (`waw_hazard.asm`, F2=2, F3=3, F4=4, F5=5, F7=7): 7 cycles. F1 = 9, not 6.
+**WAW** (`waw_hazard.asm`, F2=2, F3=3, F4=4, F5=5, F7=7): 8 cycles. F1 = 9, not 6.
 
 | # | Instruction | Issue | Execute | Write | Why |
 |---|---|---|---|---|---|
 | 1 | MUL.D F1, F2, F3 | 1 | 2–5 | 6 | F1 no longer points at MUL1: not written |
 | 2 | ADD.D F1, F4, F5 | 2 | 3–4 | 5 | |
-| 3 | ADD.D F6, F1, F7 | 3 | 5–6 | 7 | gets 9 from ADD's broadcast |
+| 3 | ADD.D F6, F1, F7 | 3 | 6–7 | 8 | gets 9 from ADD's broadcast in 5 |
 
 **Spec loop** (`spec_loop.asm`, the example from the project description): 4
-iterations, **42 cycles**, 1 mispredict (the loop exit; the bits go 11 → 10), and
+iterations, **48 cycles**, 1 mispredict (the loop exit; the bits go 11 → 10), and
 R1 = 32. Key events: the first `L.D` misses on block 0 and takes cycles 4–14. The
-third-iteration `MUL.D` cannot issue in cycles 16–18 because both mul stations are
-busy. The final `BNE` resolves not-taken in cycle 31. The last store writes in
-cycle 42. Per-instruction rows are not checked, because a loop executes each PC
-several times.
+third-iteration `MUL.D` cannot issue in cycles 16–20 because both mul stations are
+busy. The final `BNE` resolves not-taken in cycle 34. The last store writes in
+cycle 48. Per-instruction rows are not checked here, because this table matches
+rows by PC and a loop executes each PC several times (the engine itself keeps one
+row per issued instruction, with its iteration number).
 
 ### GUI controls
 

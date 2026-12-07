@@ -198,5 +198,147 @@ class EngineTests(unittest.TestCase):
 
 
 
+class CdbAndTimingTests(unittest.TestCase):
+    """Youssef's part: CDB arbitration, the one-cycle CDB timing rule, per-iteration stats."""
+
+    def make(self, **overrides):
+        values = {
+            "latencies": {"add": 2, "mul": 10, "int": 1, "branch": 1},
+            "stations": {"add": 3, "mul": 2, "int": 2, "load": 3, "store": 3},
+            # miss = hit (1) + penalty (1) = 2 cycles, zay "LD needs 2 cycles" fel lecture
+            "cache_hit_latency": 1,
+            "cache_miss_penalty": 1,
+        }
+        values.update(overrides)
+        return TomasuloEngine(Config(**values))
+
+    def rows(self, snapshot):
+        return [
+            (item["issue"], item["exec_start"], item["exec_end"], item["writeback"])
+            for item in snapshot.stats["instructions"]
+        ]
+
+    def test_full_lecture_example_with_loads_and_div_40(self):
+        # Lecture 11/12 Example 1: ADD 2, MUL 10, DIV 40, LD 2 -> DIV yekteb fi cycle 57
+        engine = self.make(
+            latencies={"add": 2, "mul": 10, "DIV.D": 40, "int": 1},
+            int_initial_values={"R2": 0, "R3": 100},
+            fp_initial_values={"F4": 2.0},
+        )
+        engine.load_program([
+            Instruction("L.D", "F6", "R2", immediate=32),
+            Instruction("L.D", "F2", "R3", immediate=44),
+            Instruction("MUL.D", "F0", "F2", "F4"),
+            Instruction("SUB.D", "F8", "F2", "F6"),
+            Instruction("DIV.D", "F10", "F0", "F6"),
+            Instruction("ADD.D", "F6", "F8", "F2"),
+        ])
+        # el values mesh mohemma hena, bas el DIV mayenfa3sh ye2sem 3ala 0
+        for address in (32, 144):
+            engine.memory.write_value(address, 3.0, DataType.DOUBLE_FLOAT)
+        snapshot = engine.run()
+        self.assertEqual(self.rows(snapshot), [
+            (1, 2, 3, 4),      # L.D F6
+            (2, 3, 4, 5),      # L.D F2
+            (3, 6, 15, 16),    # MUL.D: grabs F2 in 5, starts in 6
+            (4, 6, 7, 8),      # SUB.D
+            (5, 17, 56, 57),   # DIV.D: grabs F0 in 16, starts in 17
+            (6, 9, 10, 11),    # ADD.D: grabs F8 in 8, starts in 9
+        ])
+
+    def test_load_and_alu_finishing_together_oldest_wins_the_cdb(self):
+        engine = self.make(latencies={"add": 1, "mul": 1, "int": 1})
+        engine.load_program([
+            Instruction("L.D", "F1", "R0", immediate=0),   # exec 2-3 -> 3ayez el CDB fi 4
+            Instruction("ADD.D", "F2", "F3", "F4"),        # exec 3   -> 3ayez el CDB fi 4
+        ])
+        engine.step(), engine.step(), engine.step()
+        snapshot = engine.step()  # cycle 4
+        self.assertEqual(snapshot.broadcast["tag"], "Load1")
+        self.assertEqual(snapshot.broadcast["waiting"], ["ADD1"])
+        snapshot = engine.run()
+        self.assertEqual([row[3] for row in self.rows(snapshot)], [4, 5])
+        self.assertEqual(snapshot.stats["cdb_conflicts"], 1)
+
+    def test_opcode_latency_wins_over_its_unit(self):
+        config = Config(latencies={"mul": 10, "DIV.D": 40})
+        self.assertEqual(config.latency_of("MUL.D", "mul"), 10)
+        self.assertEqual(config.latency_of("DIV.D", "mul"), 40)
+
+    def test_practice_assignment_7_course_solution(self):
+        # el solution bta3et el doctor: 22 cycles, CDB conflicts fi 8 w 9
+        engine = self.make(
+            latencies={"add": 4, "mul": 6, "int": 1},
+            fp_initial_values={f"F{i}": float(i) for i in range(1, 12)},
+        )
+        engine.load_program([
+            Instruction("MUL.D", "F3", "F1", "F2"),
+            Instruction("ADD.D", "F5", "F3", "F4"),
+            Instruction("ADD.D", "F7", "F2", "F6"),
+            Instruction("ADD.D", "F10", "F8", "F9"),
+            Instruction("MUL.D", "F11", "F7", "F10"),
+            Instruction("ADD.D", "F5", "F5", "F11"),
+        ])
+        snapshot = engine.run()
+        self.assertEqual(snapshot.cycle, 22)
+        self.assertEqual(self.rows(snapshot), [
+            (1, 2, 7, 8),
+            (2, 9, 12, 13),    # grabs F3 in 8 -> starts in 9
+            (3, 4, 7, 9),      # done in 7, loses the CDB to M1 in 8
+            (4, 5, 8, 10),     # loses to A2 in 9
+            (5, 11, 16, 17),   # grabs F10 in 10 -> starts in 11
+            (10, 18, 21, 22),  # A2 freed in 9 -> reused in 10
+        ])
+        self.assertEqual(snapshot.stats["cdb_conflicts"], 2)
+
+    def test_write_to_r0_is_ignored(self):
+        engine = self.make()
+        engine.load_program([
+            Instruction("ADDI", "R0", "R0", immediate=5),
+            Instruction("ADDI", "R1", "R0", immediate=1),
+        ])
+        engine.run()
+        self.assertEqual(engine.int_registers.values["R0"], 0)
+
+    def test_every_loop_iteration_gets_its_own_row_and_branches_count(self):
+        engine = self.make()
+        engine.load_program([
+            Instruction("ADDI", "R1", "R0", immediate=0),
+            Instruction("ADDI", "R2", "R0", immediate=3),
+            Instruction("ADDI", "R1", "R1", immediate=1),      # LOOP (pc 8)
+            Instruction("BNE", None, "R1", "R2", immediate=8),
+        ])
+        snapshot = engine.run()
+        rows = snapshot.stats["instructions"]
+        body = [row for row in rows if row["pc"] == 8 and not row["flushed"]]
+        self.assertEqual([row["iteration"] for row in body], [1, 2, 3])
+        # 2 + 3 x (ADDI, BNE) = 8 instructions 7a2i2eya; el BNE bte2ra complete
+        self.assertEqual(snapshot.stats["completed"], 8)
+        self.assertEqual(snapshot.stats["ipc"], 8 / snapshot.cycle)
+        self.assertEqual(
+            snapshot.stats["flushed"], sum(1 for row in rows if row["flushed"])
+        )
+
+    def test_bad_program_stops_with_a_note_instead_of_crashing(self):
+        for program in (
+            [Instruction("L.D", "F0", "R0", immediate=5000)],   # barra el memory
+            [Instruction("DIV.D", "F0", "F1", "F2")],           # 3ala 0
+        ):
+            engine = self.make()
+            engine.load_program(program)
+            snapshot = engine.run()
+            self.assertTrue(snapshot.halted)
+            self.assertTrue(snapshot.note.startswith("Cycle "))
+
+    def test_endless_loop_hits_the_cycle_limit(self):
+        engine = self.make()
+        engine.load_program([
+            Instruction("ADDI", "R1", "R0", immediate=1),
+            Instruction("BNE", None, "R1", "R0", immediate=4),
+        ])
+        snapshot = engine.run()
+        self.assertIn("Cycle limit", snapshot.note)
+
+
 if __name__ == "__main__":
     unittest.main()

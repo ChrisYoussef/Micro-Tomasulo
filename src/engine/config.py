@@ -10,6 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 EXECUTION_UNITS = ("add", "mul", "int", "load", "store", "branch")
+# The spec asks for the latency of EACH instruction type, so a latency can also be
+# given per opcode; it wins over its unit's value (e.g. mul=10 but DIV.D=40).
+OPCODE_LATENCIES = ("ADD.D", "SUB.D", "MUL.D", "DIV.D", "ADDI", "SUBI")
 STATION_POOLS = ("add", "mul", "int", "load", "store")
 
 
@@ -38,7 +41,7 @@ class Config:
 
     def __post_init__(self) -> None:
         for name, value in self.latencies.items():
-            if name not in EXECUTION_UNITS:
+            if name not in EXECUTION_UNITS and name not in OPCODE_LATENCIES:
                 raise ValueError(f"Unknown execution unit {name!r}")
             _require_int(f"latency for {name!r}", value, minimum=1)
         for name, value in self.stations.items():
@@ -72,12 +75,19 @@ class Config:
         return self.cache_size // self.block_size
 
     def execution_latencies(self) -> dict[str, int]:
-        """Latencies keyed the way the execution unit expects them."""
+        """Latencies keyed the way the execution unit expects them (per unit)."""
         return {
             name: self.latencies[name]
             for name in ("add", "mul", "int")
             if name in self.latencies
         }
+
+    def latency_of(self, opcode: str, unit: str) -> int | None:
+        """Latency of one instruction: its own opcode entry ("DIV.D") wins over its unit's."""
+        opcode = opcode.strip().upper()
+        if opcode in self.latencies:
+            return self.latencies[opcode]
+        return self.latencies.get(unit)
 
     def branch_latency(self) -> int | None:
         """Branches run in the integer stations but have their own latency."""

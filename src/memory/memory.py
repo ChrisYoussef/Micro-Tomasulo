@@ -28,7 +28,13 @@ def pack_value(value: int | float, data_type: DataType) -> list[int]:
     if data_type == DataType.DOUBLE_FLOAT:
         raw = struct.pack(fmt, float(value))
     else:
-        raw = struct.pack(fmt, int(value))
+        # Like MIPS, SW keeps only the low 32 bits (SD the low 64) of the register,
+        # wrapped to a signed value, instead of crashing on a big number
+        bits = 8 * BYTE_SIZES[data_type]
+        wrapped = int(value) & ((1 << bits) - 1)
+        if wrapped >= 1 << (bits - 1):
+            wrapped -= 1 << bits
+        raw = struct.pack(fmt, wrapped)
     return list(raw)
 
 

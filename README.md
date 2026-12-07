@@ -60,7 +60,7 @@ python -m pytest                  # every unit test (GUI tests run without a win
 
 Quick check against the hand calculations: load `programs/war_hazard.asm`, set
 F2=2, F3=3, F5=5, F6=6, F7=7 in **Initial registers**, then Apply and **Run to
-end**. The run should take 8 cycles and leave F4 = 11.
+end**. The run should take 9 cycles and leave F4 = 11.
 
 ## Testing the GUI without a window
 
@@ -137,4 +137,4 @@ Each module has unit tests. Integration tests run full programs:
 
 Run with `python run_tests.py` (add `--verbose` for the timing tables) to compare
 each program with the hand-calculated cycles in `run_tests.py`; the same checks run
-under pytest as `tests/test_programs.py`.
+under pytest as `tests/test_programs.py`.

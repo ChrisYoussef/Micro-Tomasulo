@@ -161,7 +161,7 @@ class MainWindowTests(GuiTestCase):
         self.assertEqual(window.engine.cycle, 1)
         window.run_to_end()
         self.assertTrue(window.engine.halted)
-        self.assertEqual(window.engine.cycle, 8)
+        self.assertEqual(window.engine.cycle, 9)  # see raw_hazard in run_tests.py
         self.assertFalse(window.run_controls.step_button.isEnabled())
         window.reset()
         self.assertEqual(window.engine.cycle, 0)

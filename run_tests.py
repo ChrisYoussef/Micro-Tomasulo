@@ -67,17 +67,22 @@ class Case:
 
 E = Expected
 
+# Timing rule (CSEN 702 lectures 11-13 + Practice Assignment 7, whose solution is
+# checked in tests/test_engine.py): a value broadcast on the CDB in cycle t is used
+# to START executing in cycle t+1, not in t, and a station freed in cycle t takes a
+# new instruction in cycle t+1.
 CASES = (
     Case(
         "raw_hazard",
         "RAW on F1: SUB/MUL wait for ADD1's tag; the 4th ADD issues as F1 is written",
         config={"fp_initial_values": {"F2": 2.0, "F3": 3.0, "F5": 5.0, "F7": 7.0, "F9": 9.0}},
-        cycles=8,
+        cycles=9,
         timing=(
             E(1, 2, 3, 4),  # ADD.D F1, F2, F3
-            E(2, 4, 5, 6),  # SUB.D F4, F1, F5   starts in F1's broadcast cycle
-            E(3, 4, 7, 8),  # MUL.D F6, F1, F7
-            E(4, 5, 6, 7),  # ADD.D F8, F1, F9   issued in cycle 4, F1 already in the RF
+            E(2, 5, 6, 7),  # SUB.D F4, F1, F5   grabs F1 in 4, starts in 5
+            E(3, 5, 8, 9),  # MUL.D F6, F1, F7   grabs F1 in 4, starts in 5
+            E(4, 5, 6, 8),  # ADD.D F8, F1, F9   issued in 4, F1 already in the RF;
+                            #                    done in 6, loses the CDB to SUB in 7
         ),
         registers={"F1": 5.0, "F4": 0.0, "F6": 35.0, "F8": 14.0},
     ),
@@ -85,10 +90,10 @@ CASES = (
         "war_hazard",
         "WAR on F5 removed by renaming; MUL/SUB CDB conflict in cycle 6 (older wins)",
         config={"fp_initial_values": {"F2": 2.0, "F3": 3.0, "F5": 5.0, "F6": 6.0, "F7": 7.0}},
-        cycles=8,
+        cycles=9,
         timing=(
             E(1, 2, 5, 6),  # MUL.D F1, F2, F3
-            E(2, 6, 7, 8),  # ADD.D F4, F1, F5   waits for F1, already holds old F5
+            E(2, 7, 8, 9),  # ADD.D F4, F1, F5   grabs F1 in 6, starts in 7; holds old F5
             E(3, 4, 5, 7),  # SUB.D F5, F6, F7   done in 5, loses the CDB to MUL in 6
         ),
         registers={"F1": 6.0, "F4": 11.0, "F5": -1.0},
@@ -97,24 +102,22 @@ CASES = (
         "waw_hazard",
         "WAW on F1: the late MUL broadcast must not overwrite the ADD's F1",
         config={"fp_initial_values": {"F2": 2.0, "F3": 3.0, "F4": 4.0, "F5": 5.0, "F7": 7.0}},
-        cycles=7,
+        cycles=8,
         timing=(
             E(1, 2, 5, 6),  # MUL.D F1, F2, F3   broadcasts in 6, F1 not updated
             E(2, 3, 4, 5),  # ADD.D F1, F4, F5
-            E(3, 5, 6, 7),  # ADD.D F6, F1, F7   gets 9 from the CDB in cycle 5
+            E(3, 6, 7, 8),  # ADD.D F6, F1, F7   gets 9 from the CDB in 5, starts in 6
         ),
         registers={"F1": 9.0, "F6": 16.0},
     ),
     Case(
         "spec_loop",
         "Spec example: 4 iterations, cache misses on blocks 0 and 16, exit mispredict",
-        cycles=42,
+        # 42 with "start in the broadcast cycle"; 48 with the course rule (each
+        # iteration waits one extra cycle after its L.D and MUL.D broadcasts)
+        cycles=48,
         registers={"R1": 32, "R2": 32},
         mispredicts=1,
-        known_issue=(
-            "engine: loads do not rename their destination register, so MUL.D reads "
-            "a stale F0 instead of waiting (src/engine/engine.py, _issue_memory)"
-        ),
     ),
 )
 
