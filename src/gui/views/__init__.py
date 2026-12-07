@@ -1,1 +1,29 @@
-"""Read-only snapshot panels (Chris). Not implemented yet."""
+"""Read-only snapshot panels."""
+
+from .panels import (
+    CachePanel,
+    LoadBufferPanel,
+    MemoryPanel,
+    PredictorPanel,
+    QueuePanel,
+    RegisterPanel,
+    StationPanel,
+    StatsPanel,
+    StoreBufferPanel,
+    TimingPanel,
+)
+from .table import Table
+
+__all__ = [
+    "CachePanel",
+    "LoadBufferPanel",
+    "MemoryPanel",
+    "PredictorPanel",
+    "QueuePanel",
+    "RegisterPanel",
+    "StationPanel",
+    "StatsPanel",
+    "StoreBufferPanel",
+    "Table",
+    "TimingPanel",
+]
