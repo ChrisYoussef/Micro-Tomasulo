@@ -25,6 +25,12 @@ class RegisterFile:
     values: dict[str, Operand]
     status: dict[str, str | None]
 
+    def __post_init__(self) -> None:
+        # MIPS R0 is an architectural constant, even if a caller preloads it.
+        if "R0" in self.values:
+            self.values["R0"] = 0
+            self.status["R0"] = None
+
     @classmethod
     def create(
         cls, names: list[str] | tuple[str, ...], initial_values: dict[str, Operand] | None = None
@@ -44,6 +50,8 @@ class RegisterFile:
         key = name.upper()
         if key not in self.values:
             raise KeyError(f"Unknown register {name!r}")
+        if key == "R0":
+            return 0, None
         tag = self.status[key]
         return (None, tag) if tag is not None else (self.values[key], None)
 
@@ -51,6 +59,8 @@ class RegisterFile:
         key = name.upper()
         if key not in self.values:
             raise KeyError(f"Unknown register {name!r}")
+        if key == "R0":
+            return
         self.status[key] = tag
 
     def write_if_current(self, name: str, tag: str, value: Operand) -> bool:
@@ -58,6 +68,8 @@ class RegisterFile:
         key = name.upper()
         if key not in self.values:
             raise KeyError(f"Unknown register {name!r}")
+        if key == "R0":
+            return False
         if self.status[key] != tag:
             return False
         self.values[key] = value

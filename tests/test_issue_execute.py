@@ -19,6 +19,26 @@ class IssueExecuteTests(unittest.TestCase):
         with self.assertRaisesRegex(KeyError, "Unknown register"):
             registers.read("F99")
 
+    def test_r0_is_constant_zero_and_never_renames_or_accepts_writes(self):
+        integer_registers = RegisterFile.create(["R0", "R1"], {"r0": 27})
+        self.assertEqual(integer_registers.values["R0"], 0)
+        self.assertEqual(integer_registers.read("R0"), (0, None))
+
+        integer_registers.rename("R0", "INT1")
+        self.assertIsNone(integer_registers.status["R0"])
+        self.assertFalse(integer_registers.write_if_current("R0", "INT1", 28))
+        self.assertEqual(integer_registers.read("R0"), (0, None))
+
+        issue = IssueStage(
+            RegisterFile.create([f"F{i}" for i in range(32)]), integer_registers,
+            {"int": 2},
+        )
+        issue.issue(Instruction("ADDI", "R0", "R0", immediate=5))
+        consumer = issue.issue(Instruction("ADDI", "R1", "R0", immediate=1))
+        self.assertIsNotNone(consumer)
+        self.assertEqual(consumer.value1, 0)
+        self.assertIsNone(consumer.tag1)
+
     def test_register_file_rename_and_guarded_update(self):
         registers = RegisterFile.create(["F1"], {"F1": 2.5})
         registers.rename("F1", "ADD1")
