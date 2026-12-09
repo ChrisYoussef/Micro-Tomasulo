@@ -6,11 +6,22 @@ The buttons only emit signals; the main window decides what they do. Call
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSpinBox, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QStyle,
+)
+
+from src.gui.theme import DONE, EXECUTING, FLUSHED, WAITING, chip
+
+STATE_COLOURS = {"ready": EXECUTING, "running": WAITING, "finished": DONE}
 
 
-class RunControls(QWidget):
+class RunControls(QFrame):
     step_requested = Signal()
     run_requested = Signal()
     pause_requested = Signal()
@@ -20,11 +31,16 @@ class RunControls(QWidget):
 
     def __init__(self, interval_ms: int = 300) -> None:
         super().__init__()
-        self.step_button = QPushButton("Step")
-        self.run_button = QPushButton("Run")
-        self.pause_button = QPushButton("Pause")
-        self.finish_button = QPushButton("Run to end")
-        self.reset_button = QPushButton("Reset")
+        self.setObjectName("card")
+        icon = self.style().standardIcon
+        self.step_button = QPushButton(icon(QStyle.StandardPixmap.SP_MediaSeekForward), "Step")
+        self.run_button = QPushButton(icon(QStyle.StandardPixmap.SP_MediaPlay), "Run")
+        self.pause_button = QPushButton(icon(QStyle.StandardPixmap.SP_MediaPause), "Pause")
+        self.finish_button = QPushButton(icon(QStyle.StandardPixmap.SP_MediaSkipForward),
+                                         "Run to end")
+        self.reset_button = QPushButton(icon(QStyle.StandardPixmap.SP_BrowserReload), "Reset")
+        self.step_button.setObjectName("primary")
+        self.pause_button.setToolTip("Stop the automatic run")
         self.step_button.setToolTip("Advance one clock cycle (Space)")
         self.run_button.setToolTip("Step automatically at the chosen speed")
         self.finish_button.setToolTip("Run every remaining cycle at once")
@@ -38,9 +54,14 @@ class RunControls(QWidget):
         self.speed.setValue(interval_ms)
         self.speed.valueChanged.connect(self.speed_changed)
 
-        self.status = QLabel("cycle 0")
+        self.speed.setToolTip("Speed of Run: milliseconds between two cycles")
+
+        self.cycle_label = QLabel("Cycle 0")
+        self.cycle_label.setStyleSheet("font-size: 16pt; font-weight: 700; color: #111827;")
+        self.status = QLabel("")
+        self.status.setTextFormat(Qt.TextFormat.RichText)
         self.program_label = QLabel("no program loaded")
-        self.program_label.setStyleSheet("color: gray;")
+        self.program_label.setStyleSheet("color: #6b7280;")
 
         self.step_button.clicked.connect(self.step_requested)
         self.run_button.clicked.connect(self.run_requested)
@@ -49,7 +70,9 @@ class RunControls(QWidget):
         self.reset_button.clicked.connect(self.reset_requested)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.addWidget(self.cycle_label)
+        layout.addSpacing(12)
         for widget in (
             self.step_button,
             self.run_button,
@@ -73,7 +96,12 @@ class RunControls(QWidget):
         self.reset_button.setEnabled(has_program and not running)
 
     def set_status(self, cycle: int, mode: str, state: str) -> None:
-        self.status.setText(f"cycle {cycle}  |  {mode}  |  {state}")
+        self.cycle_label.setText(f"Cycle {cycle}")
+        name = "Regular pipeline" if mode == "pipeline" else "Tomasulo"
+        colour = "#ffd9d9" if state.startswith("stopped") else STATE_COLOURS.get(state, FLUSHED)
+        shown = state if len(state) <= 60 else state[:57] + "..."
+        self.status.setText(f"{chip(name, '#e4e7ff')} {chip(shown, colour)}")
+        self.status.setToolTip(state)
 
     def set_program_name(self, name: str, count: int) -> None:
         self.program_label.setText(f"{name}  ({count} instructions)")

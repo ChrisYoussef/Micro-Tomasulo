@@ -26,4 +26,5 @@ Rules so the merge is painless:
   conflicts (3), addressing strategy (4), cache write policy (4), branch flush
   approach (5).
 
-The merged report is `Report.md` (built from these files in this order).
+`Report.md` (and `Report.pdf`) is the short report we submit. The numbered
+files are the detailed notes behind it.

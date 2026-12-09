@@ -103,6 +103,11 @@ class ConfigPanel(QWidget):
             self._mode_buttons.addButton(button)
             mode_layout.addWidget(button)
             button.toggled.connect(self.changed)
+        mode_hint = QLabel("Only one architecture runs at a time. Press Apply configuration "
+                           "after switching.")
+        mode_hint.setWordWrap(True)
+        mode_hint.setStyleSheet("color: gray; font-weight: normal;")
+        mode_layout.addWidget(mode_hint)
         layout.addWidget(mode_group)
 
         latency_group = QGroupBox("Execution latency (cycles)")
@@ -118,7 +123,7 @@ class ConfigPanel(QWidget):
         latency_form.addRow(note)
         layout.addWidget(latency_group)
 
-        station_group = QGroupBox("Stations and buffers")
+        station_group = QGroupBox("Stations and buffers (Tomasulo)")
         station_form = QFormLayout(station_group)
         for key, label, _ in STATIONS:
             box = self._spin(0, 32)

@@ -56,8 +56,7 @@ instructions issued and completed, IPC, stalls, CDB conflicts and mispredicts.
   stations and buffers, cache, memory, initial memory values) and the Initial
   registers tab. Mistakes are listed in red as you type. **Apply configuration**
   restarts the loaded program with the new settings. **Load program…** opens a
-  `.asm` file. **Export report…** saves the configuration, the results and the
-  timing table as text.
+  `.asm` file.
 * **Toolbar:** Step (Space), Run / Pause (animated, adjustable ms per cycle), Run
   to end, Reset. The current cycle, the architecture and the state are shown
   next to the buttons.

@@ -66,7 +66,6 @@ python -m pytest                  # every unit test (GUI tests run without a win
 3. Press **Apply configuration**: the button shows `*` while edits are unapplied.
 4. Use the toolbar: **Step** (or Space) for one cycle, **Run**/**Pause** to animate
    at the chosen ms/cycle, **Run to end**, and **Reset** to return to cycle 0.
-5. **Export report…** saves the configuration, statistics and timing table.
 
 In Tomasulo mode the **Execution** tab shows the instruction queue, reservation
 stations and load/store buffers, and **Timing** shows issue / execute / write per

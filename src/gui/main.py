@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSplitter,
+    QStyle,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -25,9 +27,10 @@ from src.parser import ParseError, parse_program_file
 
 from .controls import ConfigPanel, RunControls
 from .mock_engine import DEMO_PROGRAM, demo_config
-from .report import build_report
+from .theme import STYLE_SHEET
 from .views import (
     CachePanel,
+    CdbBanner,
     LoadBufferPanel,
     MemoryPanel,
     PipelinePanel,
@@ -44,8 +47,9 @@ from .views import (
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Tomasulo simulator")
+        self.setWindowTitle("CSEN 702 simulator: Tomasulo and regular pipeline")
         self.resize(1500, 900)
+        self.setStyleSheet(STYLE_SHEET)
 
         self.config = demo_config()
         self.engine = create_engine(self.config)
@@ -71,18 +75,23 @@ class MainWindow(QMainWindow):
         scroll.setWidget(self.config_panel)
         dock_layout.addWidget(scroll)
         self.buttons: dict[str, QPushButton] = {}
-        for caption, slot in (
-            ("Apply configuration", self.apply_config),
-            ("Load program...", self.load_program),
-            ("Export report...", self.export_report),
+        icons = self.style()
+        for caption, slot, icon, tip in (
+            ("Load program...", self.load_program, QStyle.StandardPixmap.SP_DialogOpenButton,
+             "Open an assembly (.asm) file"),
+            ("Apply configuration", self.apply_config, QStyle.StandardPixmap.SP_DialogApplyButton,
+             "Restart the loaded program with the settings above"),
         ):
-            button = QPushButton(caption)
+            button = QPushButton(icons.standardIcon(icon), caption)
+            button.setToolTip(tip)
             button.clicked.connect(slot)
             dock_layout.addWidget(button)
             self.buttons[caption] = button
+        self.buttons["Apply configuration"].setObjectName("primary")
         dock.setWidget(dock_body)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
 
+        self.cdb = CdbBanner()
         self.queue = QueuePanel()
         self.stations = StationPanel()
         self.load_buffers = LoadBufferPanel()
@@ -94,23 +103,46 @@ class MainWindow(QMainWindow):
         self.stats = StatsPanel()
         self.timing = TimingPanel()
         self.pipeline = PipelinePanel()
+        # A widget can only sit in one tab, so the pipeline tab has its own copies.
+        self.pipeline_stats = StatsPanel()
+        self.pipeline_predictor = PredictorPanel()
+
+        buffers = self._split(Qt.Orientation.Horizontal, self.load_buffers, self.store_buffers)
+        execution = QWidget()
+        execution_layout = QVBoxLayout(execution)
+        execution_layout.addWidget(self.cdb)
+        stacked = self._split(Qt.Orientation.Vertical, self.queue, self.stations, buffers)
+        stacked.setSizes([330, 300, 220])
+        execution_layout.addWidget(stacked, 1)
 
         tabs = QTabWidget()
-        tabs.addTab(self._grid([(self.queue, 0, 0, 1, 2), (self.stations, 1, 0, 1, 2),
-                                (self.load_buffers, 2, 0), (self.store_buffers, 2, 1)]), "Execution")
+        tabs.addTab(execution, "Execution")
         tabs.addTab(self._grid([(self.registers, 0, 0, 1, 1)]), "Registers")
-        tabs.addTab(self._grid([(self.memory, 0, 0), (self.cache, 0, 1), (self.stats, 1, 0),
-                                (self.predictor, 1, 1)]), "Memory && cache")
-        tabs.addTab(self._grid([(self.timing, 0, 0, 1, 2), (self.stats, 1, 0),
-                                (self.predictor, 1, 1)]), "Timing")
+        tabs.addTab(self._grid([(self._split(Qt.Orientation.Horizontal, self.memory, self.cache),
+                                 0, 0)]), "Memory && cache")
+        summary = self._split(Qt.Orientation.Horizontal, self.stats, self.predictor)
+        tabs.addTab(self._grid([(self._split(Qt.Orientation.Vertical, self.timing, summary),
+                                 0, 0)]), "Timing")
         # Regular pipeline: the Tutorial 2 style timing table (one column per cycle).
-        tabs.addTab(self._grid([(self.pipeline, 0, 0, 1, 2), (self.stats, 1, 0),
-                                (self.predictor, 1, 1)]), "Pipeline timing")
+        pipeline_summary = self._split(
+            Qt.Orientation.Horizontal, self.pipeline_stats, self.pipeline_predictor
+        )
+        tabs.addTab(self._grid([(self._split(Qt.Orientation.Vertical, self.pipeline,
+                                             pipeline_summary), 0, 0)]), "Pipeline timing")
+        for index, tip in enumerate((
+            "Tomasulo: instruction queue, reservation stations, load/store buffers, CDB",
+            "Floating-point and integer register files",
+            "Memory contents and the data cache",
+            "Issue / execute / write-back cycles, statistics, branch predictor",
+            "Regular pipeline: IF/ID/EX/MEM/WB table, statistics, branch predictor",
+        )):
+            tabs.setTabToolTip(index, tip)
         self.tabs = tabs
         central = QWidget()
         layout = QVBoxLayout(central)
+        layout.setContentsMargins(10, 8, 10, 8)
         layout.addWidget(self.run_controls)
-        layout.addWidget(tabs)
+        layout.addWidget(tabs, 1)
         self.setCentralWidget(central)
 
         self.timer = QTimer(self)
@@ -122,8 +154,18 @@ class MainWindow(QMainWindow):
         return (
             self.queue, self.stations, self.load_buffers, self.store_buffers,
             self.registers, self.cache, self.memory, self.predictor,
-            self.stats, self.timing, self.pipeline,
+            self.stats, self.timing, self.pipeline, self.pipeline_stats,
+            self.pipeline_predictor, self.cdb,
         )
+
+    @staticmethod
+    def _split(orientation: Qt.Orientation, *widgets: QWidget) -> QSplitter:
+        """Side by side (or stacked) panels the user can resize by dragging."""
+        splitter = QSplitter(orientation)
+        splitter.setChildrenCollapsible(False)
+        for widget in widgets:
+            splitter.addWidget(widget)
+        return splitter
 
     @staticmethod
     def _grid(widgets: list[tuple[QWidget, int, int, int, int]]) -> QWidget:
@@ -243,13 +285,6 @@ class MainWindow(QMainWindow):
         self.run_controls.set_program_name(Path(path).name, len(program))
         self.refresh(self.engine.snapshot())
         return True
-
-    def export_report(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save report", "report.txt", "Text (*.txt)")
-        if not path:
-            return
-        snapshot = self.engine.snapshot()
-        Path(path).write_text(build_report(self.config, snapshot), encoding="utf-8")
 
 
 def main() -> int:

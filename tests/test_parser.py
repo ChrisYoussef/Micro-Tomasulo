@@ -199,7 +199,9 @@ class FileTests(unittest.TestCase):
         self.assertTrue(files)
         for path in files:
             with self.subTest(program=path.name):
-                engine = TomasuloEngine(Config())
+                # non-zero FP registers, so a DIV.D never divides by zero
+                values = {f"F{index}": 2.0 for index in range(1, 32)}
+                engine = TomasuloEngine(Config(fp_initial_values=values))
                 engine.load_program(parse_file(path))
                 snapshot = engine.run()
                 self.assertTrue(snapshot.halted)
