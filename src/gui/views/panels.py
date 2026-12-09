@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+import struct
+
+from PySide6.QtWidgets import QHeaderView, QLabel, QVBoxLayout, QWidget
 
 from src.engine.snapshot import Snapshot
 
@@ -192,18 +194,23 @@ class PredictorPanel(Panel):
 
 
 class MemoryPanel(Panel):
-    title = "Memory"
+    title = "Memory (byte addressed; each 8-byte row also shown as a double and an integer)"
 
     def __init__(self, row_bytes: int = 8) -> None:
-        super().__init__(["Address", *[f"+{i}" for i in range(row_bytes)]])
+        super().__init__(["Address", *[f"+{i}" for i in range(row_bytes)], "As double",
+                          "As integer"])
         self.row_bytes = row_bytes
 
     def update_snapshot(self, snapshot: Snapshot) -> None:
         data = snapshot.memory
         rows = []
         for start in range(0, len(data), self.row_bytes):
-            chunk = data[start : start + self.row_bytes]
-            rows.append([f"0x{start:04x}", *chunk])
+            chunk = list(data[start : start + self.row_bytes])
+            double = integer = None
+            if len(chunk) == 8:
+                double = struct.unpack("<d", bytes(chunk))[0]
+                integer = struct.unpack("<q", bytes(chunk))[0]
+            rows.append([start, *(f"{byte:02x}" for byte in chunk), double, integer])
         self.table.load(rows)
 
 
@@ -256,3 +263,27 @@ class TimingPanel(Panel):
                 record.get("writeback"), latency,
             ])
         self.table.load(rows)
+
+
+class PipelinePanel(Panel):
+    """Regular pipeline timing sequence, as in Tutorial 2: rows = instructions,
+    columns = clock cycles, cells = IF / ID / EX / A1.. / M1.. / DIV1.. / MEM / WB,
+    "s" = stalled in the same stage."""
+
+    title = "Pipeline timing sequence (s = stall)"
+
+    def __init__(self) -> None:
+        super().__init__(["Instruction"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+
+    def update_snapshot(self, snapshot: Snapshot) -> None:
+        rows = snapshot.pipeline
+        cycles = max(snapshot.cycle, 1)
+        self.table.setColumnCount(cycles + 1)
+        self.table.setHorizontalHeaderLabels(["Instruction", *map(str, range(1, cycles + 1))])
+        table_rows = []
+        for row in rows:
+            text = row["text"] + (" (flushed)" if row["flushed"] else "")
+            cells = row["cells"]
+            table_rows.append([text, *(cells.get(cycle, "") for cycle in range(1, cycles + 1))])
+        self.table.load(table_rows)

@@ -14,6 +14,9 @@ EXECUTION_UNITS = ("add", "mul", "int", "load", "store", "branch")
 # given per opcode; it wins over its unit's value (e.g. mul=10 but DIV.D=40).
 OPCODE_LATENCIES = ("ADD.D", "SUB.D", "MUL.D", "DIV.D", "ADDI", "SUBI")
 STATION_POOLS = ("add", "mul", "int", "load", "store")
+# Only one architecture is active at a time (course note 3.3).
+ARCHITECTURES = ("tomasulo", "pipeline")
+MEMORY_FILLS = ("double", "integer")
 
 
 @dataclass(slots=True)
@@ -34,6 +37,8 @@ class Config:
     memory_size: int = 4096
     memory_ports: int = 2
     in_order: bool = False
+    architecture: str = "tomasulo"
+    memory_fill: str = "double"
     fp_registers: int = 32
     int_registers: int = 32
     fp_initial_values: dict[str, float] = field(default_factory=dict)
@@ -65,6 +70,10 @@ class Config:
         _require_int("integer register count", self.int_registers, minimum=1)
         if not isinstance(self.in_order, bool):
             raise ValueError("in_order must be a boolean")
+        if self.architecture not in ARCHITECTURES:
+            raise ValueError(f"architecture must be one of {ARCHITECTURES}")
+        if self.memory_fill not in MEMORY_FILLS:
+            raise ValueError(f"memory_fill must be one of {MEMORY_FILLS}")
 
         _validate_initial_values("F", self.fp_initial_values, self.fp_registers, float)
         _validate_initial_values("R", self.int_initial_values, self.int_registers, int)

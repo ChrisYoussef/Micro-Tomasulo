@@ -97,9 +97,11 @@ row per issued instruction, with its iteration number).
 
 ### GUI controls
 
-* **Config panel** (`src/gui/controls/config_panel.py`): mode (Tomasulo or in-order),
+* **Config panel** (`src/gui/controls/config_panel.py`): architecture (Tomasulo or
+  Regular pipeline),
   latency per instruction type, every station and buffer size, cache size, block
-  size, hit latency, miss penalty, and both register files (R0 is fixed at 0).
+  size, hit latency, miss penalty, initial memory values, and both register files
+  (R0 is fixed at 0).
   Errors are listed under the form as you type. The panel catches cache or memory
   sizes that are not a whole number of blocks, block sizes that are not a power
   of two or are larger than the cache, and register values that are not numbers.

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.engine import Snapshot, TomasuloEngine
+from src.engine import Snapshot, create_engine
 from src.parser import ParseError, parse_program_file
 
 from .controls import ConfigPanel, RunControls
@@ -30,6 +30,7 @@ from .views import (
     CachePanel,
     LoadBufferPanel,
     MemoryPanel,
+    PipelinePanel,
     PredictorPanel,
     QueuePanel,
     RegisterPanel,
@@ -47,7 +48,7 @@ class MainWindow(QMainWindow):
         self.resize(1500, 900)
 
         self.config = demo_config()
-        self.engine = TomasuloEngine(self.config)
+        self.engine = create_engine(self.config)
         self.engine.load_program(DEMO_PROGRAM)
         self.program = list(DEMO_PROGRAM)
 
@@ -92,15 +93,19 @@ class MainWindow(QMainWindow):
         self.predictor = PredictorPanel()
         self.stats = StatsPanel()
         self.timing = TimingPanel()
+        self.pipeline = PipelinePanel()
 
         tabs = QTabWidget()
         tabs.addTab(self._grid([(self.queue, 0, 0, 1, 2), (self.stations, 1, 0, 1, 2),
                                 (self.load_buffers, 2, 0), (self.store_buffers, 2, 1)]), "Execution")
         tabs.addTab(self._grid([(self.registers, 0, 0, 1, 1)]), "Registers")
         tabs.addTab(self._grid([(self.memory, 0, 0), (self.cache, 0, 1), (self.stats, 1, 0),
-                                (self.predictor, 1, 1)]), "Memory & cache")
+                                (self.predictor, 1, 1)]), "Memory && cache")
         tabs.addTab(self._grid([(self.timing, 0, 0, 1, 2), (self.stats, 1, 0),
                                 (self.predictor, 1, 1)]), "Timing")
+        # Regular pipeline: the Tutorial 2 style timing table (one column per cycle).
+        tabs.addTab(self._grid([(self.pipeline, 0, 0, 1, 2), (self.stats, 1, 0),
+                                (self.predictor, 1, 1)]), "Pipeline timing")
         self.tabs = tabs
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -117,7 +122,7 @@ class MainWindow(QMainWindow):
         return (
             self.queue, self.stations, self.load_buffers, self.store_buffers,
             self.registers, self.cache, self.memory, self.predictor,
-            self.stats, self.timing,
+            self.stats, self.timing, self.pipeline,
         )
 
     @staticmethod
@@ -132,6 +137,7 @@ class MainWindow(QMainWindow):
     def refresh(self, snapshot: Snapshot) -> None:
         for panel in self._panels():
             panel.update_snapshot(snapshot)
+        self._show_tabs_for(snapshot.mode)
         if snapshot.note:
             state = f"stopped: {snapshot.note}"
         elif snapshot.halted:
@@ -140,6 +146,16 @@ class MainWindow(QMainWindow):
             state = "ready" if snapshot.cycle == 0 else "running"
         self.run_controls.set_status(snapshot.cycle, snapshot.mode, state)
         self._update_buttons()
+
+    def _show_tabs_for(self, mode: str) -> None:
+        """Only the active architecture's views: stations/buffers or the pipeline table."""
+        pipeline = mode == "pipeline"
+        for index in range(self.tabs.count()):
+            name = self.tabs.tabText(index)
+            if name in ("Execution", "Timing"):
+                self.tabs.setTabVisible(index, not pipeline)
+            elif name == "Pipeline timing":
+                self.tabs.setTabVisible(index, pipeline)
 
     def _update_buttons(self) -> None:
         self.run_controls.set_state(
@@ -191,7 +207,7 @@ class MainWindow(QMainWindow):
             return False
         self.pause()
         self.config = config
-        self.engine = TomasuloEngine(config)
+        self.engine = create_engine(config)
         self.engine.load_program(self.program)
         self.buttons["Apply configuration"].setText("Apply configuration")
         self.refresh(self.engine.snapshot())
@@ -222,7 +238,7 @@ class MainWindow(QMainWindow):
             )
         self.pause()
         self.program = program.instructions
-        self.engine = TomasuloEngine(self.config)
+        self.engine = create_engine(self.config)
         self.engine.load_program(self.program)
         self.run_controls.set_program_name(Path(path).name, len(program))
         self.refresh(self.engine.snapshot())

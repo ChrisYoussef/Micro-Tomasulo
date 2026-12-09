@@ -106,7 +106,29 @@ class DataCache:
             return True, self.hit_latency
         return False, self.hit_latency + self.miss_penalty
 
-    def _ensure_blocks_loaded(self, address: int, num_bytes: int, cycle: int) -> bool:
+    def begin_access(self, address: int, data_type: DataType) -> int:
+        """Start an access: count it as a hit or miss now and return its latency.
+
+        Counting here (not when the data arrives) keeps the hit/miss counters equal
+        to the latencies that were charged. A second access to a block that is still
+        being brought in by an earlier miss is charged and counted as a miss too.
+        The data itself is moved by ``read``/``write`` with ``count=False``.
+        """
+        tags = self._get_block_tags(address, BYTE_SIZES[data_type])
+        missing = [tag for tag in tags if self._find_line(tag) is None]
+        if not missing:
+            self.hits += 1
+            return self.hit_latency
+        self.misses += 1
+        for tag in missing:
+            if tag not in self.seen_blocks:
+                self.compulsory_misses += 1
+                self.seen_blocks.add(tag)
+        return self.hit_latency + self.miss_penalty
+
+    def _ensure_blocks_loaded(
+        self, address: int, num_bytes: int, cycle: int, count: bool = True
+    ) -> bool:
         """
         Make sure every block needed for this access is in the cache.
         Updates hit/miss counters and returns True if it was a hit, False if a miss.
@@ -120,22 +142,25 @@ class DataCache:
                 line.last_used = cycle
             else:
                 all_hit = False
-                if tag not in self.seen_blocks:
+                if count and tag not in self.seen_blocks:
                     self.compulsory_misses += 1
                     self.seen_blocks.add(tag)
                 self._load_block_from_memory(tag, cycle)
 
-        if all_hit:
-            self.hits += 1
-        else:
-            self.misses += 1
+        if count:
+            if all_hit:
+                self.hits += 1
+            else:
+                self.misses += 1
 
         return all_hit
 
-    def read(self, address: int, data_type: DataType, cycle: int) -> int | float:
+    def read(
+        self, address: int, data_type: DataType, cycle: int, count: bool = True
+    ) -> int | float:
         """Read a value through the cache (called when a Load buffer's timer hits 0)."""
         num_bytes = BYTE_SIZES[data_type]
-        self._ensure_blocks_loaded(address, num_bytes, cycle)
+        self._ensure_blocks_loaded(address, num_bytes, cycle, count)
 
         # Gather the requested bytes from the cache
         raw_bytes: list[int] = []
@@ -147,14 +172,21 @@ class DataCache:
 
         return unpack_value(raw_bytes, data_type)
 
-    def write(self, address: int, value: int | float, data_type: DataType, cycle: int) -> None:
+    def write(
+        self,
+        address: int,
+        value: int | float,
+        data_type: DataType,
+        cycle: int,
+        count: bool = True,
+    ) -> None:
         """
         Write a value through the cache (Write-Through + Write-Allocate).
         Called when a Store buffer's timer hits 0.
         """
         raw_bytes = pack_value(value, data_type)
         num_bytes = len(raw_bytes)
-        self._ensure_blocks_loaded(address, num_bytes, cycle)
+        self._ensure_blocks_loaded(address, num_bytes, cycle, count)
 
         # 1. Update bytes in the cache
         for i, byte_addr in enumerate(range(address, address + num_bytes)):

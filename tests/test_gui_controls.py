@@ -38,12 +38,14 @@ class ConfigPanelTests(GuiTestCase):
             latencies={"add": 3, "mul": 7, "int": 2, "load": 2, "store": 2, "branch": 2},
             stations={"add": 4, "mul": 1, "int": 3, "load": 2, "store": 5},
             cache_size=256, block_size=32, cache_hit_latency=2, cache_miss_penalty=20,
-            memory_size=2048, memory_ports=1, in_order=True,
+            memory_size=2048, memory_ports=1, architecture="pipeline",
+            memory_fill="integer",
             fp_initial_values={"F2": 2.5}, int_initial_values={"R5": 40},
         )
         built = self.make_panel(config).build_config()
         for field in ("latencies", "stations", "cache_size", "block_size", "cache_hit_latency",
-                      "cache_miss_penalty", "memory_size", "memory_ports", "in_order",
+                      "cache_miss_penalty", "memory_size", "memory_ports", "architecture",
+                      "memory_fill",
                       "fp_initial_values", "int_initial_values"):
             self.assertEqual(getattr(built, field), getattr(config, field), field)
 
@@ -111,7 +113,7 @@ class ConfigPanelTests(GuiTestCase):
         seen = []
         panel.changed.connect(lambda: seen.append(1))
         panel.latency_boxes["add"].setValue(5)
-        panel.in_order_mode.setChecked(True)
+        panel.pipeline_mode.setChecked(True)
         self.assertGreaterEqual(len(seen), 2)
 
 

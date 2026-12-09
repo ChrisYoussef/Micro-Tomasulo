@@ -49,16 +49,37 @@ def unpack_value(raw_bytes: list[int], data_type: DataType) -> int | float:
     return struct.unpack(fmt, bytes(raw_bytes))[0]
 
 
-class Memory:
-    """Flat byte-addressable RAM (1 element = 1 byte = 8 bits)."""
+MEMORY_FILLS = ("double", "integer")
+SLOT_BYTES = 8
 
-    def __init__(self, size: int = 1024, seed: int | None = None):
+
+class Memory:
+    """Flat byte-addressable RAM (1 element = 1 byte = 8 bits).
+
+    Before a run every aligned 8-byte slot holds a random VALUE from 1 to 10 (course
+    note: "populate the memory with random values ranging from 1 to 10"). Filling
+    single bytes with 1..10 would make an 8-byte L.D read a meaningless double such
+    as 1.5e-284, so the value is written in the format the program will load:
+
+    * ``"double"`` (default): each slot is a 64-bit float, e.g. 7.0, for L.D.
+    * ``"integer"``: each slot is a 64-bit integer, e.g. 7, for LD. Little endian,
+      so LW at the slot's address reads the same value.
+    """
+
+    def __init__(self, size: int = 1024, seed: int | None = None, fill: str = "double"):
         if size <= 0:
             raise ValueError("Memory size must be positive.")
+        if fill not in MEMORY_FILLS:
+            raise ValueError(f"Memory fill must be one of {MEMORY_FILLS}, got {fill!r}")
         self.size = size
+        self.fill = fill
         rng = random.Random(seed)
-        # Pre-filled with random values from 1 to 10
-        self.data: list[int] = [rng.randint(1, 10) for _ in range(size)]
+        data_type = DataType.DOUBLE_FLOAT if fill == "double" else DataType.DOUBLE_INT
+        self.data: list[int] = []
+        for _ in range(size // SLOT_BYTES):
+            self.data += pack_value(rng.randint(1, 10), data_type)
+        # A size that is not a multiple of 8 ends with a few loose bytes.
+        self.data += [rng.randint(1, 10) for _ in range(size - len(self.data))]
 
     def _check_bounds(self, address: int, num_bytes: int) -> None:
         if address < 0 or address + num_bytes > self.size:

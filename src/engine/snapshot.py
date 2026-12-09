@@ -25,3 +25,6 @@ class Snapshot:
     # Fetched, not yet issued, oldest first: {"pc", "opcode", "text", "fetched"}.
     fetch_queue: tuple[dict[str, object], ...] = ()
     flushed: int = 0  # instructions dropped from the fetch queue by branches so far
+    # Regular pipeline only: one row per fetched instruction,
+    # {"sequence", "pc", "iteration", "text", "cells": {cycle: "IF"/"ID"/.../"s"}, "flushed"}.
+    pipeline: tuple[dict[str, object], ...] = ()

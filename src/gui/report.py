@@ -11,7 +11,7 @@ def build_report(config: Config, snapshot: Snapshot) -> str:
         "Tomasulo simulator report",
         "",
         "Configuration",
-        f"  mode: {snapshot.mode}",
+        f"  architecture: {snapshot.mode}",
         f"  latencies: {config.latencies}",
         f"  stations: {config.stations}",
         f"  cache: {config.cache_size} bytes, block {config.block_size}, "
@@ -31,6 +31,9 @@ def build_report(config: Config, snapshot: Snapshot) -> str:
     if snapshot.note:
         lines.append(f"  note: {snapshot.note}")
 
+    if snapshot.mode == "pipeline":
+        return "\n".join(lines + ["", *pipeline_table(snapshot)]) + "\n"
+
     lines += [
         "",
         "Timing sequence",
@@ -47,3 +50,15 @@ def build_report(config: Config, snapshot: Snapshot) -> str:
             f"{record.get('writeback', '-'):>6}  {item['text']}"
         )
     return "\n".join(lines) + "\n"
+
+
+def pipeline_table(snapshot: Snapshot) -> list[str]:
+    """Regular pipeline timing sequence in the Tutorial 2 layout (s = stall)."""
+    cycles = range(1, snapshot.cycle + 1)
+    width = max([24, *(len(row["text"]) + 2 for row in snapshot.pipeline)])
+    lines = ["Pipeline timing sequence (s = stall)",
+             "Instruction".ljust(width) + "".join(f"{c:>6}" for c in cycles)]
+    for row in snapshot.pipeline:
+        name = row["text"] + (" (flushed)" if row["flushed"] else "")
+        lines.append(name.ljust(width) + "".join(f"{row['cells'].get(c, ''):>6}" for c in cycles))
+    return lines

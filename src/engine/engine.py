@@ -162,7 +162,7 @@ class TomasuloEngine:
             self.config.branch_latency(),
         )
         self.recovery = RecoveryManager(self.fp_registers, self.int_registers)
-        self.memory = Memory(size=self.config.memory_size)
+        self.memory = Memory(size=self.config.memory_size, fill=self.config.memory_fill)
         self.cache = DataCache(
             self.memory,
             self.config.cache_size,

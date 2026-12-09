@@ -13,7 +13,8 @@ structure, and test cases").
 | 4 | `04_memory_cache.md` | Person 4 | Memory layout, addressing strategy, cache hit/miss, write policy and its justification |
 | 5 | `05_branches_ordering.md` | Person 5 | 2-bit predictor, mispredict flush approach (required by the spec), address clashes |
 | 6 | `06_engine_gui_views.md` | Person 6 | `step()` loop, Snapshot, Config, stats, GUI panels |
-| 7 | `07_testing.md` | Person 1 | Unit-test summary per module, `run_tests.py` results, screenshots |
+| 7 | `07_regular_pipeline.md` | | Regular in-order pipeline, forwarding, hazards, Tutorial 2 checks |
+| 8 | `08_testing.md` | Person 1 | Unit-test summary per module, `run_tests.py` results, manual GUI checks |
 
 Rules so the merge is painless:
 
@@ -24,3 +25,5 @@ Rules so the merge is painless:
 * Anything the spec says we must "explain" goes in the owner's section: CDB
   conflicts (3), addressing strategy (4), cache write policy (4), branch flush
   approach (5).
+
+The merged report is `Report.md` (built from these files in this order).

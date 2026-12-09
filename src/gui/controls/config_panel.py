@@ -22,6 +22,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -43,7 +44,8 @@ from src.issue.issue_stage import Instruction
 # (config key, label, opcodes it times)
 LATENCIES = (
     ("add", "FP add / sub", "ADD.D, SUB.D"),
-    ("mul", "FP mul / div", "MUL.D, DIV.D"),
+    ("mul", "FP multiply", "MUL.D"),
+    ("DIV.D", "FP divide", "DIV.D"),
     ("int", "Integer", "ADDI, SUBI"),
     ("branch", "Branch", "BNE, BEQ"),
 )
@@ -95,9 +97,9 @@ class ConfigPanel(QWidget):
         mode_group = QGroupBox("Architecture")
         mode_layout = QVBoxLayout(mode_group)
         self.tomasulo_mode = QRadioButton("Tomasulo (out-of-order)")
-        self.in_order_mode = QRadioButton("In-order (issue waits until the machine is empty)")
+        self.pipeline_mode = QRadioButton("Regular pipeline (in-order, forwarding)")
         self._mode_buttons = QButtonGroup(self)
-        for button in (self.tomasulo_mode, self.in_order_mode):
+        for button in (self.tomasulo_mode, self.pipeline_mode):
             self._mode_buttons.addButton(button)
             mode_layout.addWidget(button)
             button.toggled.connect(self.changed)
@@ -141,6 +143,11 @@ class ConfigPanel(QWidget):
         cache_form.addRow(self.cache_summary)
         cache_form.addRow("Memory size (bytes)", self.memory_size)
         cache_form.addRow("Memory ops in parallel", self.memory_ports)
+        self.memory_fill = QComboBox()
+        self.memory_fill.addItem("doubles 1.0-10.0 (for L.D)", "double")
+        self.memory_fill.addItem("integers 1-10 (for LD / LW)", "integer")
+        self.memory_fill.currentIndexChanged.connect(self.changed)
+        cache_form.addRow("Initial memory values", self.memory_fill)
         layout.addWidget(cache_group)
         layout.addStretch(1)
         return page
@@ -185,7 +192,9 @@ class ConfigPanel(QWidget):
         """Show ``config`` in the form (used at start-up and by tests)."""
         self._base = config
         for key, box in self.latency_boxes.items():
-            box.setValue(config.latencies.get(key, 1))
+            # DIV.D falls back to the mul latency when it has no value of its own
+            default = config.latencies.get("mul", 1) if key == "DIV.D" else 1
+            box.setValue(config.latencies.get(key, default))
         for key, box in self.station_boxes.items():
             box.setValue(config.stations.get(key, 0))
         self.cache_size.setValue(config.cache_size)
@@ -194,7 +203,9 @@ class ConfigPanel(QWidget):
         self.miss_penalty.setValue(config.cache_miss_penalty)
         self.memory_size.setValue(config.memory_size)
         self.memory_ports.setValue(config.memory_ports)
-        (self.in_order_mode if config.in_order else self.tomasulo_mode).setChecked(True)
+        pipeline = config.architecture == "pipeline"
+        (self.pipeline_mode if pipeline else self.tomasulo_mode).setChecked(True)
+        self.memory_fill.setCurrentIndex(max(0, self.memory_fill.findData(config.memory_fill)))
         self._load_registers(config)
         self._show_errors()
 
@@ -291,6 +302,8 @@ class ConfigPanel(QWidget):
     def check_program(self, program: Sequence[Instruction]) -> list[str]:
         """Problems that only show up with a given program loaded."""
         errors: list[str] = []
+        if self.pipeline_mode.isChecked():
+            return errors  # the regular pipeline has no stations or buffers
         used = {instruction.opcode.upper() for instruction in program}
         for key, label, opcodes in STATIONS:
             needed = sorted(used.intersection(opcodes))
@@ -308,6 +321,8 @@ class ConfigPanel(QWidget):
         fp, integer, _ = self.register_values()
         latencies = dict(self._base.latencies)
         latencies.update({key: box.value() for key, box in self.latency_boxes.items()})
+        if latencies.get("DIV.D") == latencies.get("mul") and "DIV.D" not in self._base.latencies:
+            del latencies["DIV.D"]  # same as mul: keep the config as it was
         return Config(
             latencies=latencies,
             stations={key: box.value() for key, box in self.station_boxes.items()},
@@ -318,7 +333,9 @@ class ConfigPanel(QWidget):
             cache_write_policy=self._base.cache_write_policy,
             memory_size=self.memory_size.value(),
             memory_ports=self.memory_ports.value(),
-            in_order=self.in_order_mode.isChecked(),
+            in_order=self._base.in_order,
+            architecture="pipeline" if self.pipeline_mode.isChecked() else "tomasulo",
+            memory_fill=self.memory_fill.currentData(),
             fp_registers=self._base.fp_registers,
             int_registers=self._base.int_registers,
             fp_initial_values=fp,

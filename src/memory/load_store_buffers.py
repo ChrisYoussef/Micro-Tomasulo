@@ -248,8 +248,9 @@ class MemoryUnit:
                 if not can_execute_fn(entry, self.load_buffers, self.store_buffers):
                     continue
 
-            # Ask cache how many cycles this access will take (hit vs miss)
-            _, latency = self.cache.check_access(entry.address, entry.data_type)
+            # Ask cache how many cycles this access will take (hit vs miss); the
+            # hit/miss is counted now, so the counters match the charged latency
+            latency = self.cache.begin_access(entry.address, entry.data_type)
             entry.remaining_cycles = latency
             entry.state = BufferState.EXECUTING
             started.append(entry.inst_id)
@@ -260,7 +261,9 @@ class MemoryUnit:
             if entry.busy and entry.state == BufferState.EXECUTING:
                 entry.remaining_cycles -= 1
                 if entry.remaining_cycles == 0:
-                    entry.result = self.cache.read(entry.address, entry.data_type, cycle)
+                    entry.result = self.cache.read(
+                        entry.address, entry.data_type, cycle, count=False
+                    )
                     entry.state = BufferState.DONE
                     finished_loads.append(entry.inst_id)
 
@@ -268,7 +271,9 @@ class MemoryUnit:
             if entry.busy and entry.state == BufferState.EXECUTING:
                 entry.remaining_cycles -= 1
                 if entry.remaining_cycles == 0:
-                    self.cache.write(entry.address, entry.v_value, entry.data_type, cycle)
+                    self.cache.write(
+                        entry.address, entry.v_value, entry.data_type, cycle, count=False
+                    )
                     finished_stores.append(entry.inst_id)
                     entry.clear()
 
