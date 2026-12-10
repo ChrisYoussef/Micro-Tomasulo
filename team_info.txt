@@ -1,10 +1,10 @@
-Team: TeamXX                    (fill in the team number)
+Team: Team36                
 
 Name                     ID              Tutorial
 ------------------------ --------------- --------
-1.
-2.
-3.
-4.
-5.
-6.
+1.Jennie Nader Amir      61-7812            14
+2.Joyce Ashraf Azer      61-6646            14
+3.Youssef Naguib Mourad  61-3816            14
+4.Nayer Basim Salama     61-6660            25
+5.Michael Maher Fouad    61-5334            9
+6.Chris Youssef Morris   61-1188            14 
