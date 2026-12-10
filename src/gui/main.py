@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QGridLayout,
+    QHBoxLayout,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -42,6 +44,7 @@ from .views import (
     StoreBufferPanel,
     TimingPanel,
 )
+from .views.panels import STATE_LEGEND
 
 
 class MainWindow(QMainWindow):
@@ -110,9 +113,16 @@ class MainWindow(QMainWindow):
         buffers = self._split(Qt.Orientation.Horizontal, self.load_buffers, self.store_buffers)
         execution = QWidget()
         execution_layout = QVBoxLayout(execution)
-        execution_layout.addWidget(self.cdb)
+        top = QHBoxLayout()
+        top.addWidget(self.cdb, 1)
+        colours = QLabel("Colours: " + STATE_LEGEND)
+        colours.setTextFormat(Qt.TextFormat.RichText)
+        colours.setObjectName("cardHint")
+        top.addWidget(colours)
+        execution_layout.addLayout(top)
         stacked = self._split(Qt.Orientation.Vertical, self.queue, self.stations, buffers)
-        stacked.setSizes([330, 300, 220])
+        for index in range(3):
+            stacked.setStretchFactor(index, 1)  # the three areas share the height evenly
         execution_layout.addWidget(stacked, 1)
 
         tabs = QTabWidget()

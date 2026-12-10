@@ -28,8 +28,8 @@ from src.gui.theme import (
 
 from .table import Table
 
-STATE_LEGEND = legend([("free", None), ("waiting", WAITING), ("executing", EXECUTING),
-                       ("finished", DONE)])
+STATE_LEGEND = legend([("free / not issued", None), ("waiting", WAITING),
+                       ("executing", EXECUTING), ("finished", DONE)])
 
 
 class Panel(QFrame):
@@ -71,7 +71,7 @@ def _timing(snapshot: Snapshot) -> dict[int, dict[str, object]]:
 def _pair(value: object, tag: object) -> str:
     """An operand: its value, or which station it is waiting for."""
     if tag:
-        return f"wait {tag}"
+        return str(tag)  # the station whose result it is waiting for
     if value is None:
         return ""
     return f"{value:.4g}" if isinstance(value, float) else str(value)
@@ -120,8 +120,6 @@ class CdbBanner(QLabel):
 class QueuePanel(Panel):
     title = "Instruction queue"
     hint = "The program in order, with the cycle each step happened (latest loop iteration)."
-    legend_html = legend([("not issued", None), ("waiting", WAITING),
-                          ("executing", EXECUTING), ("finished / written", DONE)])
 
     def __init__(self) -> None:
         super().__init__(["PC", "Instruction", "Issue", "Exec start", "Exec end", "Writeback",
@@ -149,9 +147,8 @@ class QueuePanel(Panel):
 
 class StationPanel(Panel):
     title = "Reservation stations"
-    hint = ("Vj/Vk = operand values; \"wait X\" = waiting for station X on the CDB (Qj/Qk). "
-            "Integer stations also hold branches.")
-    legend_html = STATE_LEGEND
+    hint = ("Vj / Vk: a number is the value; a yellow tag (e.g. MUL1) = waiting for that "
+            "station's result on the CDB. INT stations also hold branches.")
 
     def __init__(self) -> None:
         super().__init__(["Tag", "Unit", "Op", "Dest", "Vj / Qj", "Vk / Qk", "Cycles left",
@@ -187,72 +184,108 @@ class StationPanel(Panel):
         self.table.load(rows, row_colours=colours, cell_colours=cells, muted=muted)
 
 
-_BUFFER_STATES = {
-    "WAITING_ADDR": ("needs base", WAITING),
-    "WAITING_MEM": ("ready", WAITING),
-    "EXECUTING": ("in cache", EXECUTING),
-    "DONE": ("done", DONE),
-}
-
-
-def _buffer_state(entry: dict[str, object]) -> tuple[str, str | None]:
+def _buffer_state(entry: dict[str, object]) -> tuple[str, str | None, str]:
+    """(short state, colour, full explanation) of one load/store buffer entry."""
     if not entry["busy"]:
-        return "free", None
-    return _BUFFER_STATES.get(str(entry["state"]), (str(entry["state"]), WAITING))
+        return "free", None, "Empty: the next load/store can use this buffer."
+    state = str(entry["state"])
+    if state == "WAITING_ADDR":
+        if entry.get("q_base"):
+            return ("needs base", WAITING,
+                    f"Waiting for the base register from {entry['q_base']} to compute the address.")
+        return ("computing address", WAITING,
+                "The base register is available; the address (base + offset) is computed in "
+                "the next cycle.")
+    if state == "WAITING_MEM":
+        if entry.get("q_value"):
+            return ("needs value", WAITING,
+                    f"Address known; waiting for the value to store from {entry['q_value']}.")
+        return ("waiting turn", WAITING,
+                "Address known. Waits while an older load/store uses the same bytes (address "
+                "clash), both memory ports are busy, or an older branch is unresolved.")
+    if state == "EXECUTING":
+        return ("accessing", EXECUTING,
+                f"Reading/writing the cache: {entry['remaining_cycles']} cycle(s) left "
+                "(hit latency, plus the miss penalty on a miss).")
+    if state == "DONE":
+        return ("done", DONE, "Value read from the cache; waiting for its turn on the CDB.")
+    return state.lower(), WAITING, state
+
+
+def _fit_columns(table: Table, narrow: tuple[int, ...] = (0, 1, 2, 5)) -> None:
+    """Short columns (tag, op, address, cycles) fit their text; the others share the
+    rest of the panel width, so nothing scrolls sideways."""
+    header = table.horizontalHeader()
+    header.setMinimumSectionSize(36)
+    for column in range(table.columnCount()):
+        mode = (QHeaderView.ResizeMode.ResizeToContents if column in narrow
+                else QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(column, mode)
+    table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    table.setWordWrap(False)
+
+
+def _tag_cells(rows: list[list[object]], columns: tuple[int, ...]) -> dict[tuple[int, int], str]:
+    """Highlight the cells that hold a tag being waited for."""
+    return {(r, c): HIGHLIGHT for r, row in enumerate(rows) for c in columns if row[c]}
 
 
 class LoadBufferPanel(Panel):
     title = "Load buffers"
-    hint = "Address = base + offset. Starts only when no older store uses the same bytes."
-    legend_html = STATE_LEGEND
+    hint = "needs base \u2192 waiting turn \u2192 accessing \u2192 done (hover a row for why)"
 
     def __init__(self) -> None:
-        super().__init__(["Tag", "Op", "Address", "Base", "Left", "State", "Value"])
+        super().__init__(["Tag", "Op", "Address", "Base from", "Cycles", "State", "Value"])
+        _fit_columns(self.table, narrow=(0, 1, 2, 4))
 
     def update_snapshot(self, snapshot: Snapshot) -> None:
-        rows, colours, muted = [], [], set()
+        rows, colours, muted, tips = [], [], set(), []
         for index, entry in enumerate(snapshot.load_buffer):
-            state, colour = _buffer_state(entry)
+            state, colour, tip = _buffer_state(entry)
+            tips.append(tip)
             if not entry["busy"]:
                 muted.add(index)
             rows.append([
                 entry["tag"],
                 entry["op"] if entry["busy"] else "",
                 entry["address"],
-                f"wait {entry['q_base']}" if entry["q_base"] else "",
+                entry["q_base"] or "",
                 entry["remaining_cycles"] if entry["busy"] else "",
                 state,
                 entry["result"],
             ])
             colours.append(colour)
-        self.table.load(rows, row_colours=colours, muted=muted)
+        self.table.load(rows, row_colours=colours, muted=muted, tooltips=tips,
+                        cell_colours=_tag_cells(rows, (3,)))
 
 
 class StoreBufferPanel(Panel):
     title = "Store buffers"
-    hint = "Writes the cache (and memory) once its address and value are ready."
-    legend_html = STATE_LEGEND
+    hint = "needs base / value \u2192 waiting turn \u2192 accessing \u2192 freed (hover a row)"
 
     def __init__(self) -> None:
-        super().__init__(["Tag", "Op", "Address", "Base", "Value", "Left", "State"])
+        super().__init__(["Tag", "Op", "Address", "Base from", "Value from", "Cycles", "State"])
+        _fit_columns(self.table)
 
     def update_snapshot(self, snapshot: Snapshot) -> None:
-        rows, colours, muted = [], [], set()
+        rows, colours, muted, tips = [], [], set(), []
         for index, entry in enumerate(snapshot.store_buffer):
-            state, colour = _buffer_state(entry)
+            state, colour, tip = _buffer_state(entry)
+            tips.append(tip)
             if not entry["busy"]:
                 muted.add(index)
             rows.append([
                 entry["tag"],
                 entry["op"] if entry["busy"] else "",
                 entry["address"],
-                f"wait {entry['q_base']}" if entry["q_base"] else "",
-                f"wait {entry['q_value']}" if entry["q_value"] else "",
+                entry["q_base"] or "",
+                entry["q_value"] or "",
                 entry["remaining_cycles"] if entry["busy"] else "",
                 state,
             ])
             colours.append(colour)
-        self.table.load(rows, row_colours=colours, muted=muted)
+        self.table.load(rows, row_colours=colours, muted=muted, tooltips=tips,
+                        cell_colours=_tag_cells(rows, (3, 4)))
 
 
 class RegisterPanel(Panel):
