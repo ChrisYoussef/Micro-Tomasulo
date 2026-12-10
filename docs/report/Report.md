@@ -1,136 +1,308 @@
-# CSEN 702 Microprocessors, Winter 2026: Tomasulo simulator
+# CSEN 702 Microprocessors, Winter 2026: Tomasulo and regular-pipeline simulator
 
-Team: see `team_info.txt`. Run with `pip install -r requirements.txt`, then
-`python -m src.gui.main`. Tests: `python -m pytest`.
+**Project report.** Team members, IDs and tutorial numbers are listed in
+`team_info.txt`.
 
-## 1. What we built
+## 1. Overview
 
-A GUI simulator (Python, PySide6) that loads a MIPS program in the lecture
-format and executes it **cycle by cycle**. It has two architectures, and only one
-runs at a time:
+We built a GUI simulator in Python (PySide6). It loads a MIPS program from a text
+file and runs it **cycle by cycle** on one of two architectures:
 
 * **Tomasulo** (out of order): reservation stations, register renaming, one CDB.
 * **Regular pipeline** (in order): IF, ID, EX, MEM, WB with forwarding.
 
-At every cycle the GUI shows the instruction queue, the reservation stations, the
-load/store buffers, both register files, the data cache, memory, the 2-bit
-predictor, the timing table and the statistics.
+Only one architecture is active at a time. At every cycle the GUI shows the
+instruction queue, the reservation stations, the load/store buffers, both register
+files, the data cache, memory, the 2-bit predictor, the timing table and the
+statistics.
 
-**Supported instructions:** ADD.D, SUB.D, MUL.D, DIV.D, ADDI, SUBI, LW, LD, L.D,
-SW, SD, S.D, BNE, BEQ. `.S` instructions are rejected, as the course notes allow.
+![Figure 1: The simulator running a program in Tomasulo mode. Left: the configuration the
+user enters before the run. Right: the state at cycle 7.](img/cdb_conflict_full.png)
 
-**User inputs:**
+### Requirements checklist
 
-* the latency of each instruction type (FP add/sub, multiply, divide, integer,
-  branch)
-* the size of every station and buffer
-* cache size, block size, hit latency and miss penalty
-* initial register values
-* the architecture
+| Requirement | Where it is handled |
+|---|---|
+| Load MIPS code from a text file, show every cycle | Parser (§4), Step / Run / Run to end (§3) |
+| Stations, buffers, register files, cache and queue visible | Execution, Registers and Memory & cache tabs (§3) |
+| Codes with and without loops, RAW / WAR / WAW | Renaming and tags (§5.1, §5.4), test programs (§10) |
+| FP add, sub, mul, div; ADDI, SUBI; LW, LD, L.D, SW, SD, S.D; BNE, BEQ | All supported (§5). `.S` is not needed (only `.D`) |
+| User enters the latency of each instruction type | Configuration panel (§3) |
+| User picks the size of every station and buffer | Configuration panel (§3) |
+| Cache size, block size, hit latency, miss penalty | Configuration panel; cache in §6 |
+| Addressing strategy documented | §6.1 |
+| Address clashes in Tomasulo | §7 |
+| Integer instructions and branches go through Tomasulo's integer stations | §5.1 |
+| 2-bit predictor starting at 11, flush on a mispredict, our own approach | §8 |
+| Two results want the bus in the same cycle | §5.3 |
+| Two memory operations at the same time | §6.4 |
+| Registers preloaded or entered by the user | "Initial registers" tab (§3) |
+| Regular pipeline with forwarding, pipelined FP units (DIV.D included), timing table | §9 |
+| Byte-addressed memory; separate FP and integer register files | §6.1, Registers tab (§3) |
+| Memory filled with random values 1 to 10, cache empty at the start | §6.2 |
+| Misses only for data accesses, not for instructions | §6.3, §11 |
+| Cache write policy explained | §6.3 |
+| Architecture can be switched; only one is active at a time | Machine tab (§3) |
 
-**Code structure:**
+## 2. How we developed it
+
+1. **Split the simulator into modules**, one per team member: parser and fetch
+   queue, issue and execute, CDB and writeback, memory and cache, branches and
+   address clashes, engine and GUI, regular pipeline.
+2. **Fixed the interfaces first** (`Instruction`, stations, buffer entries,
+   register files, `Snapshot`), so everyone could work at the same time.
+3. **Built each module with its own unit tests** in a feature branch, merged into
+   `main` through pull requests.
+4. **Integrated everything in the engine**, which calls the modules in a fixed
+   order every cycle (§4).
+5. **Checked against hand-calculated timing tables** and compared both
+   architectures' final registers and memory (§10).
+6. **Built the GUI last**, on top of the read-only `Snapshot`.
+
+## 3. How to run it
+
+```bash
+pip install -r requirements.txt
+python -m src.gui.main        # the simulator
+python -m pytest              # all automated tests
+python run_tests.py           # test programs vs. hand-calculated tables
+```
+
+**Input file.** Plain MIPS assembly, one instruction per line, e.g.
+`L.D F0, 0(R1)` or `BNE R1, R2, LOOP`. Labels, `;` comments, `#` before
+immediates and lower case are accepted. A syntax error opens a dialog with the line number, e.g.
+`line 1: L.D address must look like offset(Rs), e.g. 8(R1), got '0(R1'`.
+
+**Steps in the GUI.**
+
+1. **Load program…** and pick the `.asm` file.
+2. In the **Machine** tab, choose the architecture and enter the latencies,
+   station/buffer sizes, cache size, block size, hit latency, miss penalty and
+   how memory is filled (doubles for L.D, or integers for LD/LW).
+3. In the **Initial registers** tab, type any register values (e.g. F4 = 2).
+4. Press **Apply configuration**. The machine restarts with these settings.
+5. Press **Step** for one cycle, **Run** to animate (speed in ms/cycle),
+   **Run to end**, or **Reset**.
+
+If a program does something illegal (an address outside memory, DIV.D by zero),
+the run stops with a message such as
+`Cycle 12: Memory access out of bounds: address=4992, bytes=16, size=4096`,
+instead of crashing.
+
+## 4. Code structure
 
 | Folder | Content |
 |---|---|
-| `parser/` | assembly text → instructions; errors give the line number |
-| `frontend/` | instruction memory and fetch queue (byte PCs, 4 bytes per instruction) |
-| `issue/` | issue stage, reservation stations, register files |
-| `execute/` | latency countdown and arithmetic |
-| `writeback/` | CDB arbitration, WAW-safe register writes |
-| `memory/` | memory, data cache, load/store buffers |
-| `branch/` | 2-bit predictor, branch unit, mispredict recovery, address clashes |
-| `engine/` | Tomasulo main loop, configuration, snapshot, statistics |
-| `pipeline/` | the regular pipeline |
-| `gui/` | window, configuration panel, toolbar, views |
+| `src/parser/` | assembly text → `Instruction` objects; errors give the line number |
+| `src/frontend/` | instruction memory and fetch queue (byte PCs, 4 bytes per instruction) |
+| `src/issue/` | issue stage, reservation stations, FP and integer register files |
+| `src/execute/` | latency countdown and the arithmetic |
+| `src/writeback/` | CDB arbitration and WAW-safe register writes |
+| `src/memory/` | byte-addressed memory, data cache, load/store buffers |
+| `src/branch/` | 2-bit predictor, branch unit, mispredict recovery, address clashes |
+| `src/engine/` | Tomasulo main loop, configuration, snapshot, statistics |
+| `src/pipeline/` | the regular in-order pipeline |
+| `src/gui/` | window, configuration panel, toolbar, views |
+| `programs/` | test programs with their expected results |
+| `tests/` | automated tests |
 
-The engines never touch the GUI. After every cycle the active engine produces a
-read-only `Snapshot`, and the views only display it.
+After every cycle the active engine produces a read-only `Snapshot`; the GUI
+only displays it.
 
-## 2. Tomasulo
+**One Tomasulo cycle** runs the same stages in the same order
+(`src/engine/engine.py`):
 
-**One cycle** runs these stages in a fixed order:
+```python
+def _advance(self) -> None:
+    self.cycle += 1
+    self._woken = set()   # sequences that got a value on the CDB this cycle
+    self._freed = set()   # stations / buffers freed this cycle
+    try:
+        self._writeback_stage()   # 1. one result on the CDB
+        self._execute_stage()     # 2. count down latencies
+        self._memory_stage()      # 3. loads / stores through the cache
+        self._branch_stage()      # 4. resolve branches, flush on a mispredict
+        issued = self._issue_stage()   # 5. issue one instruction
+        self._fetch_stage(issued)      # 6. refill the instruction queue
+    except Exception as exc:
+        self._fail(f"Cycle {self.cycle}: {exc}")   # stop with a message
+        return
+    self.stats.tick()
+```
 
-1. writeback (CDB)
-2. execute
-3. memory
-4. branch
-5. issue
-6. fetch
+The fixed order gives these timing rules:
 
-The timing rules follow Practice Assignment 7:
+* An instruction issued in cycle *c* starts executing in *c+1* at the earliest.
+* A value broadcast on the CDB in cycle *t* is used to start executing in
+  *t+1*: the broadcast itself takes the cycle.
+* A station or buffer freed in cycle *t* takes a new instruction in *t+1*.
 
-* an instruction issued in cycle *c* starts in *c+1* at the earliest
-* a value taken from the CDB in cycle *t* is used in *t+1*
-* a station freed in *t* is reused in *t+1*
+## 5. Tomasulo
 
-**Issue.** One instruction per cycle, in program order, into a free station of
-its type. If there is none, it stalls (structural hazard). The pools are:
+### 5.1 Issue
+
+One instruction per cycle, in program order, goes into a free station of its
+type. If there is none, issue stalls (structural hazard) until one is freed.
 
 | Pool | Instructions |
 |---|---|
 | ADD | ADD.D, SUB.D |
 | MUL | MUL.D, DIV.D |
-| INT | ADDI, SUBI and the branches (course note) |
-| Load / Store buffers | loads and stores |
+| INT | ADDI, SUBI, BNE, BEQ |
+| Load / Store buffers | LW, LD, L.D / SW, SD, S.D |
 
-Ready operands are copied into Vj/Vk. Missing ones record the producer's tag in
-Qj/Qk. The destination register is renamed to the new station, which removes WAR
-and WAW hazards.
+Ready operands are copied into **Vj/Vk**. A missing operand stores the tag of
+the station that will produce it in **Qj/Qk**. The destination register is then
+renamed to the new station's tag.
 
-**Execute.** A station starts when both operands are ready and counts down its
-latency. DIV.D can have its own latency.
+In Figure 2, ADD.D waits on `MUL1`, the store waits for its value from `ADD1`,
+and BNE waits for R1 from `INT1`.
 
-**CDB: two results in the same cycle.** There is one bus. The **oldest**
-instruction (smallest issue number) broadcasts, and the others keep their result
-and try again next cycle. We chose this because:
+![Figure 2: Tomasulo at cycle 16 of the example loop: renaming tags in Qj/Qk, a store
+waiting for its value, and the BNE waiting for R1.](img/spec_running.png)
 
-* it follows program order
-* nothing waits forever
-* it matches Practice Assignment 7
+### 5.2 Execute
 
-A broadcast wakes every waiting station. The register is written only if it
-still waits for that tag, so an older result never overwrites a newer one (WAW).
+A station starts when both operands are ready and counts down its latency. Each
+instruction type has its own latency, so DIV.D can be slower than MUL.D.
 
-**Hazards:**
+### 5.3 CDB: two results in the same cycle
 
-* RAW: wait for the tag on the CDB.
-* WAR: removed by renaming (the old value was copied at issue).
-* WAW: only the newest producer writes the register.
+There is **one** bus, so only one result can be broadcast per cycle. Every cycle
+the engine collects all candidates: finished ALU stations **and** finished
+loads. The **oldest** instruction (smallest issue number) wins. The others keep
+their result, stay busy, and try again next cycle (`src/writeback/cdb.py`):
 
-## 3. Memory and cache
+```python
+def arbitrate(candidates):
+    """Pick the CDB winner for this cycle: the oldest instruction."""
+    ordered = sorted(candidates, key=lambda candidate: candidate.sequence)
+    if not ordered:
+        return None, []
+    return ordered[0], ordered[1:]      # (winner, losers)
+```
 
-**Memory.** Byte addressed and little endian. LW/SW move 4 bytes; LD/SD and
-L.D/S.D move 8. Before a run, every 8-byte slot holds a random value from 1 to
-10 (course note), written as a double for L.D or as an integer for LD/LW. This is
-chosen in the GUI.
+**Why oldest first:**
 
-**Cache.**
+* **No starvation:** a waiting result becomes the oldest sooner or later.
+* **Program order:** easy to follow and to check by hand.
+* **Deterministic:** the same program always gives the same timing table.
 
-* Fully associative and **empty at the start**.
-* Block number = address ÷ block size; the offset is the remainder. The block
-  number is the tag, compared with every line. An access that crosses a block
-  needs both blocks.
-* Replacement is LRU.
-* A hit takes the **hit latency**. A miss takes **hit latency + miss penalty**
-  (course note) and loads the block.
+**Example (`raw_hazard.asm`, cycle 7).** SUB.D (issued in cycle 2) and the last
+ADD.D (issued in cycle 4) both finished in cycle 6. SUB.D is older, so it
+broadcasts F4 in cycle 7. ADD.D waits and broadcasts in cycle 8. The CDB banner shows both (Figure 3).
 
-**Write policy: write-through + write-allocate.**
+![Figure 3: Cycle 7 of `raw_hazard.asm`. ADD2 (SUB.D) is on the CDB; ADD3 also finished and waits for the
+bus.](img/cdb_conflict.png)
 
-* Write-through: memory always equals the cache, so no dirty bits and no
-  write-back delay on replacement.
-* Write-allocate: a store followed by a load of the same data (as in the spec
-  loop) then hits.
+**What a broadcast does.**
 
-**Load/store buffers.**
+1. Every station and buffer waiting on the tag takes the value. It starts
+   executing next cycle.
+2. The register file is written **only if the register still waits for that
+   tag** (`src/writeback/writeback.py`). This handles WAW: if a newer
+   instruction already renamed the register, the older result does not
+   overwrite it.
+3. R0 is never written, so it stays 0.
 
-* A load/store reaches its buffer with its address already computed (see below).
-* Up to **two memory operations run at once** (course note), oldest first.
-* A load broadcasts its value on the CDB. A store writes the cache and is freed.
+```python
+def write_register(destination, tag, value, fp_registers, int_registers):
+    destination = (destination or "").upper()
+    if not destination or destination == "R0":
+        return False                       # R0 always stays 0
+    registers = fp_registers if destination.startswith("F") else int_registers
+    # WAW-safe: only written if the register still waits for this tag
+    return registers.write_if_current(destination, tag, value)
+```
 
-**Address clashes (Lecture 13, Part 2, slides 26–34).** As in slides 32–34, the
-address unit computes the effective address in program order, *before* the
-instruction enters a buffer, so a load/store issues only once its base register
-is ready. Then the A field of the active entries is checked:
+Stores and branches never use the CDB: nothing waits for a value from them.
+
+### 5.4 Hazards
+
+* **RAW:** the instruction waits for the producer's tag on the CDB.
+* **WAR:** removed by renaming, because the old value was copied at issue.
+  `war_hazard.asm` shows it: F4 = 6 + 5 = 11 uses the old F5, even though SUB.D
+  writes F5 = −1 first.
+* **WAW:** only the newest producer writes the register (§5.3).
+  `waw_hazard.asm` ends with F1 = 9 from the ADD.D, not 6 from the slower MUL.D.
+
+## 6. Memory and cache
+
+### 6.1 Addressing strategy
+
+* Memory is **byte addressed** and little endian: an array of bytes, each 8 bits.
+* LW / SW move **4 bytes**; LD / SD and L.D / S.D move **8 bytes**.
+* Effective address = base register + offset, e.g. `L.D F0, 8(R1)` with R1 = 16
+  reads bytes 24 to 31.
+* The cache is **fully associative**. An address is split into:
+  * block number = address ÷ block size (this is the **tag**)
+  * offset = address mod block size
+
+  The tag is compared with every cache line.
+* An access that crosses a block boundary needs **both** blocks.
+
+**Worked example** (block size 8 bytes):
+
+| Access | Bytes | Block (tag) | Offset |
+|---|---|---|---|
+| `LW` at 20 | 20–23 | 2 | 4 |
+| `L.D` at 16 | 16–23 | 2 | 0 |
+| `L.D` at 20 | 20–27 | 2 **and** 3 | 4 |
+
+```python
+def _get_block_tags(self, address, num_bytes):
+    """All block numbers touched by [address .. address + num_bytes - 1]."""
+    first_block = address // self.block_size
+    last_block = (address + num_bytes - 1) // self.block_size
+    return list(range(first_block, last_block + 1))
+```
+
+### 6.2 Initial state
+
+* Before a run, every 8-byte slot of memory holds a **random value from 1 to
+  10**. It is written as a double (for L.D) or as an integer (for LD/LW),
+  whichever the user picks.
+* The cache starts **empty**, so the first access to any block is a
+  (compulsory) miss.
+
+### 6.3 Hits, misses and the write policy
+
+* **Hit:** takes the hit latency.
+* **Miss:** takes **hit latency + miss penalty**, and copies the whole block
+  from memory into the cache. Only data accesses go through the cache;
+  instruction fetch never misses.
+* **Replacement:** when the cache is full, the least recently used (LRU) line is
+  replaced.
+* **Write policy: write-through + write-allocate.**
+  * *Write-through:* every store updates the cache **and** memory at once. So
+    memory always matches the cache: no dirty bits, and no extra delay when a
+    line is replaced.
+  * *Write-allocate:* a store that misses first brings the block into the cache.
+    So a later load of the same block (the usual "write, then read it back"
+    pattern) hits instead of paying the miss penalty again.
+  * Both are simple to explain and to check: after every store, the cache and
+    memory panels show the same value.
+
+![Figure 4: Memory and cache after the example loop: the four stored values (yellow) are
+in memory and in the cache. 4 hits, 4 misses.](img/spec_memory_cache.png)
+
+### 6.4 Load and store buffers
+
+* A load/store computes its effective address in program order before it enters
+  its buffer (§7).
+* Up to **two memory operations run at once**, oldest first. We assume they
+  access different cache blocks.
+* A load broadcasts its value on the CDB (and competes for the bus like any other
+  result, §5.3). A store writes the cache and frees its buffer.
+
+## 7. Address clashes
+
+A load and a store **clash** when their byte ranges overlap, e.g. an 8-byte S.D
+at 16 and an LW at 20.
+
+**Our approach:** the effective address is computed **before** the instruction
+enters a buffer, in program order. The new instruction is then compared with the
+address field (A) of the active buffer entries:
 
 | New instruction | Not issued while an active … overlaps its address | Hazard |
 |---|---|---|
@@ -138,117 +310,172 @@ is ready. Then the A field of the active entries is checked:
 | Store | store in the store buffer | WAW |
 | Store | load that has not read its value yet | WAR |
 
-On a clash the instruction is **not issued** to its buffer. Issue is in order,
-so everything behind it waits too, and it retries every cycle. The instruction
-queue shows the reason, e.g. `not issued: address clash with Store1 (address 16)`.
-Overlap means the byte ranges overlap, so an 8-byte S.D at 16 clashes with an LW
-at 20. Loads never block loads. The same rules are checked again just before the
-cache access as a safety net (`can_execute`), together with the rule that nothing
-behind an unresolved branch accesses memory.
+Loads never block loads.
 
-## 4. Branches
+On a clash, the instruction is **not issued**. Issue is in order, so everything
+behind it waits too, and it retries every cycle. The queue shows the reason, e.g.
+`not issued: address clash with Store1 (address 16)`.
 
-**Predictor.** One 2-bit saturating counter, with no history table (the test
-code has only one branch). The bits **start at 11**. Taken moves the counter up
-and not taken moves it down, saturating at 00 and 11; 10 and 11 predict taken.
-In a loop only the exit is mispredicted (11 → 10).
+```python
+mine = (address, address + BYTE_SIZES[data_type])
+others = [*store_buffers]                    # RAW (load) / WAW (store)
+if not is_load:                              # WAR: loads not read yet
+    others += [ld for ld in load_buffers if ld.state != BufferState.DONE]
+for other in others:
+    theirs = _entry_range(other)
+    if theirs is None or (mine[0] < theirs[1] and theirs[0] < mine[1]):
+        return other                         # byte ranges overlap -> clash
+```
 
-**Execution.** Branches use the **integer reservation stations**. A branch waits
-for R1/R2 like any instruction, counts down the branch latency and compares the
-values. It never uses the CDB.
+The same rules are checked again just before the cache access, as a safety net.
 
-**Our approach: follow the prediction, but do not execute past it.**
+![Figure 5: `memory_clash.asm`, cycle 6: S.D F2, 0(R1) is writing address 16, so
+L.D F4, 0(R1) of the same address is not issued (address clash with Store1), and
+the instructions behind it wait.](img/address_clash.png)
 
-1. **At issue:** fetch continues at the predicted address, and a checkpoint of
-   both register files (values and rename tags) is saved.
-2. **While unresolved:** instructions after an unresolved branch may issue (they
-   appear in the stations and rename registers), but they may not execute or
-   access memory. Only the oldest branch executes.
-3. **Correct prediction:** the checkpoint is dropped and the waiting
-   instructions run.
+## 8. Branches
+
+### 8.1 Predictor
+
+* One 2-bit saturating counter, with no pattern history table (the test code
+  has one branch). The bits **start at 11**.
+* Taken moves the counter up and not taken moves it down. It stays between 00
+  and 11, and 10 and 11 predict taken.
+* In a loop, only the exit is mispredicted (11 → 10).
+
+Branches (BNE, BEQ) compare integer registers and run in the **integer
+reservation stations**. A branch waits for its two
+registers like any instruction, counts down the branch latency, compares the
+values, and never uses the CDB.
+
+### 8.2 Our approach: follow the prediction, but do not execute past it
+
+1. **At issue:** fetch continues at the predicted address, and a **checkpoint**
+   of both register files (values and rename tags) is saved.
+2. **While the branch is unresolved:** later instructions may issue (they take
+   stations and rename registers), but they may **not execute or access
+   memory**.
+3. **Correct prediction:** the checkpoint is dropped and the waiting instructions
+   run.
 4. **Mispredict:** every station and buffer issued after the branch is
    **flushed**, the registers are restored from the checkpoint, and fetch
    restarts at the correct address in the same cycle.
 
-There is no reorder buffer, so a wrong-path instruction that wrote a register or
-memory could not be undone. Blocking execution means a flush only has to undo
-issue.
+**Why:** there is no reorder buffer. A wrong-path instruction that had already
+written a register or memory could not be undone. Because nothing after the
+branch executes, a flush only has to undo issue.
 
 **Keeping the checkpoint correct.** Every CDB broadcast is also applied to the
 checkpoints. Example: ADD.D F1 issues before the branch, and a wrong-path SUB.D
-F1 renames F1. The ADD.D then finishes, and the register file ignores its value
-because F1 now waits for the SUB.D. The checkpoint takes the value, so after the
-flush F1 holds the ADD.D's result instead of waiting forever. This is safe
-because wrong-path instructions never broadcast.
+renames F1. The ADD.D finishes, and the register file ignores its value because
+F1 now waits for the SUB.D. The checkpoint takes the value, so after the flush F1
+holds the ADD.D's result instead of waiting forever.
 
-## 5. Regular pipeline
+## 9. Regular pipeline
 
-**Stages.**
+**Stages:**
 
-* `IF`, then `ID`.
-* `EX`: integer operations, address calculation, branches.
-* Pipelined FP units, so a new operation can enter every cycle, DIV.D included:
-  `A1..An` (add/sub), `M1..Mn` (multiply), `DIV1..n` (divide).
+* `IF`, `ID`.
+* `EX` for integer operations, address calculation and branches.
+* Pipelined FP units, so a new operation can enter every cycle (DIV.D
+  included): `A1..An` (add/sub), `M1..Mn` (multiply), `DIV1..n` (divide).
 * `MEM`: loads and stores use the cache (hit, or hit + penalty); other
   instructions pass through.
 * `WB`.
-* `s` in the table marks a stall.
 
-**Forwarding.** A result is usable the cycle after the last EX stage, or after
-the last MEM cycle for loads. An instruction waits in ID until its operands will
-be ready. A store needs its data only when it enters MEM.
+**Forwarding.** A result can be used the cycle after the last EX stage, or after
+the last MEM cycle for a load. An instruction waits in ID (shown as `s`) until
+its operands will be ready. A store needs its data only when it enters MEM.
 
-**Branches.** Predicted at fetch with the same 2-bit counter and resolved at the
-end of ID, so a branch waits in IF for its operands. On a mispredict, the one
-wrongly fetched instruction is flushed.
+```python
+def _available(self, item, register, t) -> bool:
+    """Can `register` be read, or forwarded, at the start of cycle t?"""
+    if register is None or register.upper() == "R0":
+        return True
+    producer = self._producer(item, register)   # youngest older writer
+    return producer is None or (
+        producer.ready_cycle is not None and producer.ready_cycle < t)
+```
 
-**Other hazards.**
+**Branches** are predicted at fetch with the same 2-bit counter and resolved at
+the end of ID. On a mispredict, the one wrongly fetched instruction is flushed.
+
+**Other hazards:**
 
 * WAW: an instruction waits in ID while an older one with the same destination
   would write after it.
-* WAR cannot happen.
-* Structural hazards are detected every cycle: stage slots, one cache port, one
-  register write port. When several results want WB together, the oldest writes
-  first and the others wait in MEM.
+* WAR cannot happen, because operands are read in order.
+* Structural hazards (stage slots, one cache port, one register write port) are
+  detected every cycle. When several results want WB together, the oldest writes
+  first.
 
-**Checked against Tutorial 2.** Exercise 1D (forwarding, predict taken, resolve
-in ID) is reproduced exactly:
+![Figure 6: Regular pipeline timing table for raw_hazard.asm: SUB.D and MUL.D stall one
+cycle in ID until F1 can be forwarded; the FP adder and multiplier are
+pipelined.](img/pipeline_raw.png)
 
-| Instruction | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| LD R1, 0(R2) | IF | ID | EX | MEM | WB | | | | | | | |
-| ADDI R1, R1, #1 | | IF | ID | s | EX | MEM | WB | | | | | |
-| SD R1, 0(R2) | | | IF | s | ID | EX | MEM | WB | | | | |
-| ADDI R2, R2, #4 | | | | | IF | ID | EX | MEM | WB | | | |
-| SUBI R4, R2, #8 | | | | | | IF | ID | EX | MEM | WB | | |
-| BNE R4, R0, LOOP | | | | | | | IF | s | ID | EX | MEM | WB |
-| LD R1, 0(R2) | | | | | | | | | IF | ID | EX | MEM |
+The pipeline view also shows the register files, the cache, memory, the
+predictor and the statistics.
 
-Exercise 2 (MUL.D 7 cycles, ADD.D 4) matches cycles 1–10. In cycle 11 three
-results want WB: MUL.D writes in 11, ADD.D in 12, L.D in 13.
+## 10. Testing
 
-## 6. Testing
+### 10.1 Automated tests
 
-* **147 automated tests (all pass).** They cover the parser, fetch queue,
-  issue/execute, engine and CDB, branch predictor and recovery, address clashes,
-  the regular pipeline, the GUI controls, and every test program.
-* **Test programs** in `programs/`, each with the expected results in
-  `programs/README.md`. Results with the GUI's start-up settings:
+`python -m pytest` runs **155 tests, all passing**:
 
-| Program | Shows | Tomasulo | Pipeline |
-|---|---|---|---|
-| `raw_hazard` | RAW waits, CDB conflict | 9 cycles | 11 |
-| `war_hazard` | WAR removed by renaming (F4 = 11) | 9 | 11 |
-| `waw_hazard` | WAW: F1 = 9, not 6 | 8 | 10 |
-| `fp_units` | FP units in parallel / pipelined | 9 | 11 |
-| `memory_clash` | address clashes RAW / WAR: clashing load not issued | 27 | 30 |
-| `branch_mispredict` | mispredict, flush, bits 11 → 10 | 8 | 11 |
-| `int_loop` | loop: only the exit is mispredicted | 29 | 31 |
-| `spec_loop` | the spec example (R1 = 32) | 69 | 90 |
+| Tests | What they prove |
+|---|---|
+| parser (29), fetch queue (14) | syntax, labels, error line numbers; PCs, redirect, flush |
+| issue/execute (20), engine (25) | renaming, latencies, stalls; timing rules, oldest-first CDB, WAW-safe writes, loads/stores, error messages |
+| branches (14 + 9) | 2-bit diagram from 11, checkpoints, flush, loops end to end |
+| address clashes (18) | RAW / WAR / WAW, partial overlap, the branch gate |
+| pipeline (9) | forwarding, stalls, pipelined FP units and DIV.D, miss = hit + penalty |
+| GUI (12), programs (5) | configuration panel and toolbar; every number in the table below |
 
-Both architectures produce the same register and memory values. Tomasulo is
-faster because it keeps issuing while a load misses.
+### 10.2 Test programs
 
-![Tomasulo execution view](img/tomasulo_execution.png)
+Each program in `programs/` has its expected results in `programs/README.md`.
+With the GUI's start-up settings (FP add/sub 2, multiply 4, divide 4, integer 1,
+branch 1; 3 add, 2 mul, 2 integer stations, 3 load and 3 store buffers; cache 32
+bytes, block 8, hit 1, penalty 10):
 
-![Regular pipeline timing view](img/pipeline_timing.png)
+| Program | What it tests | Tomasulo | Pipeline | Final values |
+|---|---|---|---|---|
+| `raw_hazard` | RAW waits, CDB conflict | 9 cycles | 11 | F1 = 5, F4 = 0, F6 = 35, F8 = 14 |
+| `war_hazard` | WAR removed by renaming | 9 | 11 | F4 = 11 (old F5) |
+| `waw_hazard` | WAW: late MUL.D does not overwrite F1 | 8 | 10 | F1 = 9, F6 = 16 |
+| `fp_units` | all four FP operations in parallel | 9 | 11 | F1 = 8, F4 = 4, F5 = 12, F6 = 3 |
+| `memory_clash` | address clashes RAW / WAR | 27 | 30 | R1 = 16, F4 = 5, F10 = 9 |
+| `clash_lecture` | four accesses to the same address through different base registers | 36 | 45 | F2 = 11, address 24 = 33 |
+| `branch_mispredict` | mispredict and flush, bits 11 → 10 | 8 | 11 | R3 = 1, R4 = 2 |
+| `int_loop` | loop with LW/SW: only the exit is mispredicted | 29 | 31 | R2 = 30, R5 = 30 |
+| `spec_loop` | the example code from the project description | 69 | 90 | R1 = 32, 1 mispredict |
+
+Starting from the same memory contents, both architectures give the same final
+registers and memory for every program. Tomasulo needs fewer cycles on every
+program because independent instructions keep issuing and executing while
+others wait for an operand or a cache miss.
+
+![Figure 7: Timing tab after the example loop: issue, execute and write-back cycles of the
+last iteration, plus statistics (69 cycles, IPC 0.377, 1 mispredict, 1 flushed
+instruction) and the predictor (11 → 10).](img/spec_timing.png)
+
+### 10.3 Extra checks
+
+* **Random programs vs. a reference.** Thousands of random programs (loops,
+  every hazard type, overlapping loads/stores, random sizes and latencies) gave
+  the same final registers and memory as a simple one-instruction-at-a-time
+  interpreter, with at most one CDB broadcast per cycle and every instruction
+  taking exactly its latency.
+* **Bad input.** Addresses outside memory, DIV.D by zero and endless loops stop
+  the run with a message instead of crashing.
+* **GUI.** Every program was loaded, stepped, reset and run to the end in both
+  architectures.
+
+## 11. Assumptions
+
+* One instruction is issued per cycle, in program order.
+* The two parallel memory operations access different cache blocks.
+* Only double precision (`.D`) is supported; `.S` is rejected.
+* R0 is always 0.
+* Branch targets are labels; instructions are 4 bytes, so PCs are 0, 4, 8, ….
+* Instruction fetch never misses (only data accesses use the cache).
