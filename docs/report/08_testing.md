@@ -17,7 +17,7 @@ python run_tests.py --verbose    # bundled programs vs hand-calculated timing ta
 | `test_engine.py` | 25 | Cycle order, the CDB timing rule, oldest-first arbitration, WAW-safe writes, loads/stores through the cache, stats, error notes |
 | `test_branch.py` | 14 | 2-bit state diagram from 11, branch unit in the INT stations, checkpoints, flush, the wrong-path rename case |
 | `test_branch_engine.py` | 9 | Loops end to end: one mispredict at the exit, correct prediction (no flush), slow branches, one INT station |
-| `test_memory_ordering.py` | 10 | RAW/WAR/WAW address clashes, unknown addresses, partial overlap, the Lecture 13 slide 26 example, the branch gate |
+| `test_memory_ordering.py` | 18 | RAW/WAR/WAW address clashes, unknown addresses, partial overlap, the Lecture 13 slide 26 example, the branch gate; clash at issue (slides 32–34): a clashing load/store is not issued, the slide 34 example, waiting for the base register |
 | `test_pipeline.py` | 9 | Tutorial 2 Ex. 1D table, Ex. 2 (pipelined FP + write-port conflict), miss = hit + penalty, pipelined DIV.D, WAW, spec loop, memory values 1–10 |
 | `test_gui_controls.py` | 12 | Config panel round trip, validation messages, toolbar button states |
 | `test_programs.py` | 4 | The programs below match the hand calculations |
@@ -29,7 +29,7 @@ python run_tests.py --verbose    # bundled programs vs hand-calculated timing ta
 | `raw_hazard.asm` | RAW waits on tags; CDB conflict in cycle 7 (older SUB.D wins) | 9 cycles |
 | `war_hazard.asm` | WAR removed by renaming (F4 = 11 uses the old F5); CDB conflict in cycle 6 | 9 cycles |
 | `waw_hazard.asm` | WAW: the late MUL.D does not overwrite the ADD.D's F1 (F1 = 9) | 8 cycles |
-| `spec_loop.asm` | The spec example: loop, cache misses, RAW through memory, exit mispredict | 48 cycles, R1 = 32, 1 mispredict |
+| `spec_loop.asm` | The spec example: loop, cache misses, store not issued while its load reads (WAR), exit mispredict | 52 cycles, R1 = 32, 1 mispredict |
 
 The full hand-calculated tables are in the parser and test-programs section. The
 same programs run in the regular pipeline: the spec loop takes 70 cycles there

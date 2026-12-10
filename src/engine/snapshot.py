@@ -28,3 +28,6 @@ class Snapshot:
     # Regular pipeline only: one row per fetched instruction,
     # {"sequence", "pc", "iteration", "text", "cells": {cycle: "IF"/"ID"/.../"s"}, "flushed"}.
     pipeline: tuple[dict[str, object], ...] = ()
+    # Tomasulo: why the next instruction could not issue this cycle ("" = it issued
+    # or the queue is empty), e.g. "address clash with Store1 (address 8)".
+    issue_wait: str = ""

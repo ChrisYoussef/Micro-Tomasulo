@@ -123,21 +123,28 @@ chosen in the GUI.
 
 **Load/store buffers.**
 
-* A buffer computes its address = base + offset once the base register is ready.
+* A load/store reaches its buffer with its address already computed (see below).
 * Up to **two memory operations run at once** (course note), oldest first.
 * A load broadcasts its value on the CDB. A store writes the cache and is freed.
 
-**Address clashes (Lecture 13, Part 2, slides 26–34).** Before an entry accesses
-the cache it is checked against older entries:
+**Address clashes (Lecture 13, Part 2, slides 26–34).** As in slides 32–34, the
+address unit computes the effective address in program order, *before* the
+instruction enters a buffer, so a load/store issues only once its base register
+is ready. Then the A field of the active entries is checked:
 
-| Entry | Waits while an older … overlaps it or has no address yet | Hazard |
+| New instruction | Not issued while an active … overlaps its address | Hazard |
 |---|---|---|
-| Load | store is still in the store buffer | RAW |
-| Store | store is still in the store buffer | WAW |
-| Store | load has not read its value yet | WAR |
+| Load | store in the store buffer | RAW |
+| Store | store in the store buffer | WAW |
+| Store | load that has not read its value yet | WAR |
 
+On a clash the instruction is **not issued** to its buffer. Issue is in order,
+so everything behind it waits too, and it retries every cycle. The instruction
+queue shows the reason, e.g. `not issued: address clash with Store1 (address 16)`.
 Overlap means the byte ranges overlap, so an 8-byte S.D at 16 clashes with an LW
-at 20. An unknown address counts as a clash. Loads never block loads.
+at 20. Loads never block loads. The same rules are checked again just before the
+cache access as a safety net (`can_execute`), together with the rule that nothing
+behind an unresolved branch accesses memory.
 
 ## 4. Branches
 
@@ -234,10 +241,10 @@ results want WB: MUL.D writes in 11, ADD.D in 12, L.D in 13.
 | `war_hazard` | WAR removed by renaming (F4 = 11) | 9 | 11 |
 | `waw_hazard` | WAW: F1 = 9, not 6 | 8 | 10 |
 | `fp_units` | FP units in parallel / pipelined | 9 | 11 |
-| `memory_clash` | address clashes RAW / WAR, parallel loads | 18 | 30 |
+| `memory_clash` | address clashes RAW / WAR: clashing load not issued | 27 | 30 |
 | `branch_mispredict` | mispredict, flush, bits 11 → 10 | 8 | 11 |
 | `int_loop` | loop: only the exit is mispredicted | 29 | 31 |
-| `spec_loop` | the spec example (R1 = 32) | 48 | 90 |
+| `spec_loop` | the spec example (R1 = 32) | 69 | 90 |
 
 Both architectures produce the same register and memory values. Tomasulo is
 faster because it keeps issuing while a load misses.

@@ -86,10 +86,11 @@ table:
 
 With the default settings (FP add 2, mul 4, cache hit 1, miss penalty 10,
 16-byte blocks) the spec loop takes **70 cycles** in the pipeline, against
-**48** with Tomasulo. Both end with R1 = 32 and the same register values, and
+**52** with Tomasulo. Both end with R1 = 32 and the same register values, and
 both have exactly 1 mispredict (the loop exit, bits 11 → 10). In the pipeline,
 each iteration's MUL.D must wait in ID for its L.D (a cache miss stalls the
-whole pipeline for 11 cycles). Tomasulo keeps issuing the next instructions
-meanwhile. This is the benefit of out-of-order execution.
+whole pipeline for 11 cycles). Tomasulo keeps issuing the MUL.D and ADD.D
+meanwhile; only the S.D to the same address waits at issue until the L.D has
+read (address clash). This is the benefit of out-of-order execution.
 
 ![Regular pipeline timing for the spec loop](img/pipeline_timing.png)

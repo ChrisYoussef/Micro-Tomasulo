@@ -4,7 +4,20 @@ Memory is byte addressed and accesses have different widths (LW = 4 bytes,
 LD / L.D = 8 bytes), so two accesses clash when their byte ranges
 ``[address, address + size)`` overlap, not only when the start addresses match.
 
-Rules, checked before a buffer entry starts its cache access:
+Two checks, as in Lecture 13 (Part 2, slides 32-34):
+
+1. At issue (``issue_clash``): the address unit computes the effective address in
+   program order, so a load/store issues only once its base register is ready.
+   Then the A field of the active buffer entries is checked: a load against every
+   store, a store against every store and every load that has not read yet. On a
+   clash the instruction is NOT issued to its buffer; issue stalls (in order) and
+   retries next cycle.
+
+2. Before the cache access (``can_execute``), a safety net with the same rules.
+   Because of check 1 it no longer finds clashes in normal runs, but it still
+   guarantees the ordering, and ``make_memory_gate`` adds the branch rule.
+
+Rules of check 2, before a buffer entry starts its cache access:
 
 * A load waits while any OLDER store is still in the store buffer and either
   overlaps it or has not computed its address yet (RAW through memory).
@@ -46,6 +59,45 @@ def _may_clash(entry: Any, other: Any) -> bool:
 
 def _older(entry: Any, other: Any) -> bool:
     return other is not entry and other.busy and other.inst_id < entry.inst_id
+
+
+def _entry_range(entry: Any) -> tuple[int, int] | None:
+    """Byte range of a buffer entry; an entry with a ready base that has not run
+    its address step yet still has a known address (base + offset)."""
+    if entry.address is not None:
+        return _byte_range(entry)
+    if entry.q_base is None and entry.v_base is not None:
+        start = int(entry.v_base) + entry.offset
+        return start, start + BYTE_SIZES[entry.data_type]
+    return None
+
+
+def issue_clash(
+    is_load: bool,
+    address: int,
+    data_type: Any,
+    load_buffers: Sequence[Any],
+    store_buffers: Sequence[Any],
+) -> Any | None:
+    """Check 1: the buffer entry a new load/store clashes with, or None.
+
+    Every busy entry is older than the instruction being issued (issue is in
+    order). A load is checked against the stores (RAW); a store against the
+    stores (WAW) and the loads that have not read their value yet (WAR).
+    """
+    mine = (address, address + BYTE_SIZES[data_type])
+    others = [*store_buffers]
+    if not is_load:
+        others += [load for load in load_buffers if load.state != BufferState.DONE]
+    for other in others:
+        # inst_id None = an empty seat (the engine holds a seat freed this cycle as
+        # busy until next cycle, but it carries no access any more)
+        if not other.busy or other.inst_id is None:
+            continue
+        theirs = _entry_range(other)
+        if theirs is None or (mine[0] < theirs[1] and theirs[0] < mine[1]):
+            return other
+    return None
 
 
 def can_execute(entry: Any, load_buffers: Sequence[Any], store_buffers: Sequence[Any]) -> bool:

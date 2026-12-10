@@ -21,10 +21,10 @@ How to run one:
 | `war_hazard.asm` | F2=2 F3=3 F5=5 F6=6 F7=7 | 9 | 11 | 0 |
 | `waw_hazard.asm` | F2=2 F3=3 F4=4 F5=5 F7=7 | 8 | 10 | 0 |
 | `fp_units.asm` | F2=6 F3=2 | 9 | 11 | 0 |
-| `memory_clash.asm` | F2=5 F8=9 | 18 | 30 | 0 |
+| `memory_clash.asm` | F2=5 F8=9 | 27 | 30 | 0 |
 | `branch_mispredict.asm` | none | 8 | 11 | 1 |
 | `int_loop.asm` | none | 29 | 31 | 1 |
-| `spec_loop.asm` | F4=2 F6=1 | 48 | 90 | 1 |
+| `spec_loop.asm` | F4=2 F6=1 | 69 | 90 | 1 |
 
 ---
 
@@ -54,17 +54,18 @@ instruction enters each cycle.
 
 ### `memory_clash.asm`: address clashes (Lecture 13, Part 2)
 Expected: **R1 = 16, F4 = 5, F10 = 9, F6 = a random value 1–10** (memory is
-random). Watch the load and store buffers (Tomasulo):
+random). As in Lecture 13 (slides 32–34), a load/store computes its address
+first and is **not issued** to its buffer while that address matches an active
+entry. Watch the Status column of the instruction queue (Tomasulo):
 
-| Instruction | Executes | Why |
-|---|---|---|
-| S.D F2, 0(R1) | 4–14 | first access to block 2: **miss** (1 + 10 cycles) |
-| L.D F4, 0(R1) | 15 | same address as the older store: **waits** (RAW) |
-| L.D F6, 8(R1) | 5–15 | different address: **does not wait**, runs in parallel with the store |
-| S.D F8, 0(R1) | 16 | waits for the older load of the same address (WAR) |
-| L.D F10, 0(R1) | 17 | waits for that store, then reads 9 |
+| Instruction | Issue | Executes | Why |
+|---|---|---|---|
+| S.D F2, 0(R1) | 3 | 4–14 | waits at issue in cycle 2 for R1; first access to block 2: **miss** (1 + 10) |
+| L.D F4, 0(R1) | 14 | 15 | `not issued: address clash with Store1` in cycles 4–13 (RAW) |
+| L.D F6, 8(R1) | 15 | 16–26 | no clash, but issue is in order, so it waits behind the L.D above; miss |
+| S.D F8, 0(R1) | 16 | 17 | the L.D F4 of address 16 has already read: no WAR, issues |
+| L.D F10, 0(R1) | 17 | 18 | Store1 was freed in 17 (written in 17): reads 9 |
 
-In cycle 16 two loads finish together, and the CDB takes the older one first.
 Cache: 3 hits, 2 misses.
 
 ### `branch_mispredict.asm`: mispredict and flush
@@ -81,12 +82,16 @@ The bits start at 11 (predict taken), but R1 = R2 so the BNE is **not taken**.
 Expected: **R1 = 0, R2 = 30, R5 = 30**, 1 mispredict (the exit), bits end at
 **10**. The loop runs 3 times. The first two BNEs are predicted taken correctly,
 and only the exit is wrong. The SW misses the cache (11 cycles). The LW of the
-same address waits for it (RAW through memory), then hits.
+same address is **not issued** until the SW has written (cycles 17–26 show
+`not issued: address clash with Store1`), then hits.
 
 ### `spec_loop.asm`: the example from the project description
 Expected: **R1 = 32, R2 = 32**, 1 mispredict (exit), bits **10**, 4 cache misses
 (one per 8-byte block, since every iteration touches a new block). F0 and F2
 depend on the random memory: F2 = F0 × 2 + 1 for the last element. Every memory
 slot 0, 8, 16, 24 ends up holding F0 × 2 + 1 for its own original value.
-Tomasulo needs 48 cycles and the pipeline 90. The pipeline must stall the
-MUL.D for every L.D miss, while Tomasulo keeps issuing.
+Tomasulo needs 69 cycles and the pipeline 90. In every iteration the S.D writes
+the same address its L.D reads, so the S.D is **not issued** until that L.D has
+read memory (WAR, Lecture 13 slide 33); the miss is 11 cycles, so issue stalls
+there each iteration. The pipeline is still slower: it stalls the MUL.D for every
+L.D miss and cannot overlap anything with it.

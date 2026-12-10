@@ -98,9 +98,30 @@ would have reached had the wrong path never issued.
 
 Memory is byte addressed, so two accesses clash when their byte ranges
 `[address, address + size)` overlap (`LW`/`SW` = 4 bytes, `LD`/`SD`/`L.D`/`S.D` = 8
-bytes). Before a load/store buffer entry starts its cache access,
-`MemoryUnit.step_execute` asks `can_execute` (or `make_memory_gate`, which also
-blocks entries behind an unresolved branch):
+bytes). The check is done twice.
+
+**At issue (`issue_clash`, slides 32–34).** The address unit computes the
+effective address in program order, before the instruction enters a buffer, so
+a load/store issues only when its base register is ready (otherwise issue
+stalls: `R1 not ready (waiting for INT1)`). Then the A field of every active
+entry is checked:
+
+| New instruction | Not issued while an active … overlaps its address | Hazard |
+|---|---|---|
+| Load | store in the store buffer | RAW |
+| Store | store in the store buffer | WAW |
+| Store | load that has not read its value yet (not DONE) | WAR |
+
+On a match the instruction is **not issued** to its buffer. Issue is in order,
+so the instructions behind it wait too; it retries every cycle, and the GUI's
+instruction queue shows `not issued: address clash with Store1 (address 16)`.
+Every busy entry is older than the new instruction, because issue is in order.
+A load that has read its value (DONE, waiting for the CDB) no longer blocks a
+store: the WAR hazard is gone once the old value has been read.
+
+**Before the cache access (`can_execute`, safety net).** `MemoryUnit.step_execute`
+asks `make_memory_gate`, which blocks entries behind an unresolved branch and
+then calls `can_execute`:
 
 | Entry | Must wait while an **older** … | Hazard |
 |---|---|---|
@@ -121,13 +142,15 @@ How this follows Lecture 13, Part 2 (slides 26–34):
   and stores with the same effective address. These are exactly our rules.
   "Uncompleted" = a store still in the store buffer, or a load that has not
   read its value yet.
-* Slides 32–34: after an entry computes its effective address, the A fields of
-  the active stores (for a load), or of the active loads and stores (for a
-  store), are checked. On a match the entry does not go to memory yet. Our
-  check runs at the same point: address known, before the cache access starts.
-* Slide 32 also computes effective addresses in program order, so an older
-  access's address is always known when a younger one is checked. We get the
-  same guarantee by treating an older entry with no address yet as a clash.
+* Slides 32–34: after a load/store computes its effective address, the A fields
+  of the active stores (for a load), or of the active loads and stores (for a
+  store), are checked. On a match it is not issued to the buffer. `issue_clash`
+  does exactly this, at issue. Slide 34's example is a test: a load with A = 20
+  waits in the load buffer, the store computes 12 + R2 = 20, so it is not issued.
+* Slide 32 also computes effective addresses in program order. We compute the
+  address at issue (in order), so every entry in a buffer has a known address
+  when a younger access is checked. `can_execute` still treats an unknown
+  address as a clash, so it stays safe if that ever changes.
 * "Same effective address" is checked as overlapping byte ranges. For two
   8-byte accesses at the same address, as in the slide 26 example (all four
   accesses at address 20), this is the same as an address match. It also
@@ -139,9 +162,10 @@ How this follows Lecture 13, Part 2 (slides 26–34):
 * The issue sequence number is used everywhere an age is compared: the branch's
   `sequence`, the stations' issue order, and the load/store buffers' `inst_id`
   (`flush_after` and the clash check).
-* The memory unit asks `make_memory_gate(recovery)` before every cache access,
-  so clash checks and the "not behind an unresolved branch" rule are applied in
-  one place.
+* The engine calls `issue_clash` in `_issue_memory` before giving a load/store a
+  buffer, and records the reason in `Snapshot.issue_wait` for the GUI.
+* The memory unit asks `make_memory_gate(recovery)` before every cache access
+  (safety-net clash check plus the "not behind an unresolved branch" rule).
 * Branches have their own `branch` latency but no station pool of their own.
   The `int` station count covers ADDI, SUBI, BNE and BEQ together.
 * A flushed instruction keeps its row in the timing table, marked flushed. A

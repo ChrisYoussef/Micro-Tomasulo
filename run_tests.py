@@ -113,9 +113,11 @@ CASES = (
     Case(
         "spec_loop",
         "Spec example: 4 iterations, cache misses on blocks 0 and 16, exit mispredict",
-        # 42 with "start in the broadcast cycle"; 48 with the course rule (each
-        # iteration waits one extra cycle after its L.D and MUL.D broadcasts)
-        cycles=48,
+        # 52 with the course rules: a value from the CDB is used in t+1, and the
+        # S.D is not issued while the L.D of the same address (same iteration) has
+        # not read memory yet (address clash at issue, Lecture 13 slides 32-34).
+        # It was 48 when clashes were only checked before the memory access.
+        cycles=52,
         registers={"R1": 32, "R2": 32},
         mispredicts=1,
     ),

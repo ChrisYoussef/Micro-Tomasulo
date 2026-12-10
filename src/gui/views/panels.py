@@ -132,6 +132,9 @@ class QueuePanel(Panel):
         for item in snapshot.queue:
             record = timing.get(item["pc"], {})
             status, colour = _progress(record)
+            if snapshot.issue_wait and item["index"] == snapshot.pc:
+                # the queue head could not issue this cycle (address clash, base not ready, full)
+                status, colour = f"not issued: {snapshot.issue_wait}", WAITING
             rows.append([
                 item["pc"],
                 item["text"],

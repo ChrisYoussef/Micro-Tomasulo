@@ -12,13 +12,13 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 from src.branch import BRANCH_OPCODES, BranchUnit, RecoveryManager, TwoBitPredictor
-from src.branch.memory_ordering import make_memory_gate
+from src.branch.memory_ordering import issue_clash, make_memory_gate
 from src.branch.predictor import INSTRUCTION_BYTES
 from src.execute.alu import CompletedResult, ExecutionUnit
 from src.frontend import FetchQueue
 from src.issue.issue_stage import Instruction, IssueStage, RegisterFile, ReservationStation
 from src.memory.data_cache import DataCache
-from src.memory.load_store_buffers import MemoryUnit
+from src.memory.load_store_buffers import OPCODE_TO_DATA_TYPE, MemoryUnit
 from src.memory.memory import Memory
 from src.writeback import Candidate, arbitrate, grabbers, write_register
 
@@ -139,6 +139,7 @@ class TomasuloEngine:
                 for entry in self.fetch_queue.snapshot()
             ),
             flushed=self.fetch_queue.flushed,
+            issue_wait=self.issue_wait,
         )
 
     def _initialize(self) -> None:
@@ -184,6 +185,7 @@ class TomasuloEngine:
         self.cycle = 0
         self.halted = True
         self.note = ""
+        self.issue_wait = ""  # why the queue head did not issue this cycle (shown in the GUI)
         self.broadcast: dict[str, object] | None = None
         self._pending: dict[str, CompletedResult] = {}
         self._issue_order: dict[str, int] = {}
@@ -406,6 +408,7 @@ class TomasuloEngine:
 
     def _issue_stage(self) -> bool:
         self._redirect = None
+        self.issue_wait = ""
         instruction = self.fetch_queue.peek()
         if instruction is None:
             return False
@@ -500,9 +503,29 @@ class TomasuloEngine:
             return False
 
         value_base, tag_base = self.int_registers.read(base)
+        # Lecture 13 slides 32-34: el address unit bey7seb el address in program order,
+        # w abl ma el load/store yd5ol el buffer nshoof el A field beta3 el buffers.
+        # Law fe clash (aw el base lessa mesh gahez) mayt3amalosh issue w el issue ye2af.
+        if tag_base is not None:
+            self.issue_wait = f"{base.upper()} not ready (waiting for {tag_base})"
+            self.stats.record_stall()
+            return False
+        address = int(value_base) + offset
+        clash = issue_clash(
+            is_load,
+            address,
+            OPCODE_TO_DATA_TYPE[opcode],
+            self.memory_unit.load_buffers,
+            self.memory_unit.store_buffers,
+        )
+        if clash is not None:
+            self.issue_wait = f"address clash with {clash.tag} (address {address})"
+            self.stats.record_stall()
+            return False
         sequence = self._next_sequence
         if is_load:
             if not self.memory_unit.has_free_load():
+                self.issue_wait = "no free load buffer"
                 self.stats.record_stall()
                 return False
             tag = self.memory_unit.issue_load(
@@ -514,6 +537,7 @@ class TomasuloEngine:
             data_registers.rename(data, tag)
         else:
             if not self.memory_unit.has_free_store():
+                self.issue_wait = "no free store buffer"
                 self.stats.record_stall()
                 return False
             value, tag_value = data_registers.read(data)

@@ -1,7 +1,8 @@
 import unittest
 
 from src.branch import RecoveryManager
-from src.branch.memory_ordering import can_execute, make_memory_gate
+from src.branch.memory_ordering import can_execute, issue_clash, make_memory_gate
+from src.engine import Config, TomasuloEngine
 from src.issue.issue_stage import RegisterFile
 from src.memory.load_store_buffers import (
     OPCODE_TO_DATA_TYPE,
@@ -9,6 +10,8 @@ from src.memory.load_store_buffers import (
     LoadBufferEntry,
     StoreBufferEntry,
 )
+from src.memory.memory import DataType
+from src.parser import parse_program
 
 
 def entry(kind, inst_id, op, address, state=BufferState.WAITING_MEM):
@@ -100,6 +103,78 @@ class AddressClashTests(unittest.TestCase):
         self.assertFalse(gate(load, [load], []))
         recovery.confirm(4)
         self.assertTrue(gate(load, [load], []))
+
+
+class IssueClashTests(unittest.TestCase):
+    """Check 1 (Lecture 13 slides 32-34): a clashing load/store is not issued."""
+
+    def test_load_is_not_issued_while_a_store_to_the_same_address_is_active(self):
+        store = entry("store", 1, "S.D", 20)
+        self.assertIs(issue_clash(True, 20, DataType.DOUBLE_FLOAT, [], [store]), store)
+        self.assertIsNone(issue_clash(True, 28, DataType.DOUBLE_FLOAT, [], [store]))
+        store.clear()
+        self.assertIsNone(issue_clash(True, 20, DataType.DOUBLE_FLOAT, [], [store]))
+
+    def test_slide_34_store_is_not_issued_while_a_load_of_address_20_waits(self):
+        load = entry("load", 1, "L.D", 20)  # issued, not executed yet, A = 20
+        # step 1: 12 + R2 (= 8) = 20; step 2: the A field matches, don't issue
+        self.assertIs(issue_clash(False, 12 + 8, DataType.DOUBLE_FLOAT, [load], []), load)
+        load.state = BufferState.DONE  # the load has read its value: no WAR any more
+        self.assertIsNone(issue_clash(False, 20, DataType.DOUBLE_FLOAT, [load], []))
+
+    def test_store_is_not_issued_while_an_older_store_overlaps(self):
+        store = entry("store", 1, "S.D", 16)  # bytes 16..23
+        self.assertIs(issue_clash(False, 20, DataType.WORD, [], [store]), store)
+
+    def test_loads_do_not_block_a_new_load(self):
+        load = entry("load", 1, "L.D", 0)
+        self.assertIsNone(issue_clash(True, 0, DataType.DOUBLE_FLOAT, [load], []))
+
+    def test_entry_waiting_for_its_address_step_uses_base_plus_offset(self):
+        store = entry("store", 1, "S.D", None, BufferState.WAITING_ADDR)
+        store.v_base, store.offset = 8, 8
+        self.assertIs(issue_clash(True, 16, DataType.DOUBLE_FLOAT, [], [store]), store)
+        self.assertIsNone(issue_clash(True, 24, DataType.DOUBLE_FLOAT, [], [store]))
+
+
+class EngineIssueClashTests(unittest.TestCase):
+    def run_program(self, source, **config):
+        engine = TomasuloEngine(Config(**config))
+        engine.load_program(parse_program(source).instructions)
+        waits = {}
+        while not engine.halted:
+            snapshot = engine.step()
+            if snapshot.issue_wait:
+                waits[snapshot.cycle] = snapshot.issue_wait
+        return engine, snapshot, waits
+
+    def test_clashing_load_stays_out_of_the_load_buffer(self):
+        engine, snapshot, waits = self.run_program(
+            "S.D F2, 0(R0)\nL.D F4, 0(R0)\n",
+            fp_initial_values={"F2": 5.0},
+        )
+        self.assertEqual(snapshot.note, "")
+        self.assertEqual(snapshot.registers["F"]["F4"], 5.0)
+        self.assertTrue(waits)
+        self.assertTrue(all("address clash with Store1" in why for why in waits.values()))
+        rows = {row["pc"]: row for row in snapshot.stats["instructions"]}
+        store_done, load_issue = rows[0]["writeback"], rows[4]["issue"]
+        # the store writes memory in its last execute cycle (memory stage runs
+        # before issue), so the clash is gone and the load issues that same cycle
+        self.assertEqual(load_issue, store_done)
+
+    def test_load_waits_for_its_base_register_before_issue(self):
+        _, snapshot, waits = self.run_program("ADDI R1, R0, #8\nL.D F0, 0(R1)\n")
+        self.assertEqual(snapshot.note, "")
+        self.assertIn("R1 not ready (waiting for INT1)", waits.values())
+
+    def test_independent_addresses_issue_back_to_back(self):
+        _, snapshot, waits = self.run_program(
+            "S.D F2, 0(R0)\nL.D F4, 8(R0)\n", fp_initial_values={"F2": 5.0}
+        )
+        self.assertEqual(waits, {})
+        rows = {row["pc"]: row for row in snapshot.stats["instructions"]}
+        self.assertEqual((rows[0]["issue"], rows[4]["issue"]), (1, 2))
 
 
 if __name__ == "__main__":

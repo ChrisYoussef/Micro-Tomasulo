@@ -87,11 +87,14 @@ that #2 kept the old F5.
 | 3 | ADD.D F6, F1, F7 | 3 | 6–7 | 8 | gets 9 from ADD's broadcast in 5 |
 
 **Spec loop** (`spec_loop.asm`, the example from the project description): 4
-iterations, **48 cycles**, 1 mispredict (the loop exit; the bits go 11 → 10), and
-R1 = 32. Key events: the first `L.D` misses on block 0 and takes cycles 4–14. The
-third-iteration `MUL.D` cannot issue in cycles 16–20 because both mul stations are
-busy. The final `BNE` resolves not-taken in cycle 34. The last store writes in
-cycle 48. Per-instruction rows are not checked here, because this table matches
+iterations, **52 cycles**, 1 mispredict (the loop exit; the bits go 11 → 10), and
+R1 = 32. Key events: the first `L.D` misses on block 0 and executes in cycles 4–14.
+Its `S.D` writes the same address, so it is **not issued** in cycles 6–13 (address
+clash with Load1, Lecture 13 slide 33) and issues in 14, once the load has read.
+The same happens in iteration 3 (miss on block 16, cycles 27–35). In cycles 23 and
+45 the `L.D` waits at issue for R1 (the address is computed in program order
+before issue). The final `BNE` resolves not-taken in cycle 47, the `L.D` already
+issued down the wrong path is flushed, and the last store writes in cycle 52. Per-instruction rows are not checked here, because this table matches
 rows by PC and a loop executes each PC several times (the engine itself keeps one
 row per issued instruction, with its iteration number).
 

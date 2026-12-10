@@ -58,8 +58,7 @@ order:
 
 1. **Writeback**: one result is broadcast on the CDB (the oldest wins).
 2. **Execute**: ready stations count down their latency.
-3. **Memory**: the load/store buffers access the cache (at most two at a time,
-   checked for address clashes).
+3. **Memory**: the load/store buffers access the cache (at most two at a time).
 4. **Branch**: branches are resolved, the predictor is updated, and the
    instructions after a mispredicted branch are flushed.
 5. **Issue**: the instruction at the head of the queue gets a station or
@@ -89,7 +88,7 @@ starts executing in *c+1* at the earliest. A value taken from the CDB in cycle
 | Regular pipeline: timing table like Tutorial 2, register files, cache, memory shown | Pipeline timing tab (IF/ID/EX/MEM/WB, `s` = stall), plus the Registers and Memory & cache tabs | Regular pipeline |
 | Forwarding; all FP ops, DIV.D included, pipelined | Full forwarding; pipelined adder, multiplier and divider | Regular pipeline |
 | Structural hazard detection hardware | Stage slots, cache port and register write port are checked every cycle | Regular pipeline |
-| Address conflicts as in Lecture 13, Part 2 | `can_execute` RAW/WAR/WAW rules on the load/store buffers | Branches and memory ordering |
+| Address conflicts as in Lecture 13, Part 2 | address computed before issue; a clashing load/store is not issued (`issue_clash`, slides 32–34); `can_execute` re-checks before the cache access | Branches and memory ordering |
 | Two memory operations at once | `memory_ports = 2` in the memory unit | Memory and cache |
 | Integer ops and branches in the integer reservation stations | One `INT` pool for ADDI, SUBI, BNE, BEQ | Issue and execute; Branches |
 | Memory filled with random values 1 to 10 | Every 8-byte slot holds a value 1..10 (double or integer) | Memory and cache |

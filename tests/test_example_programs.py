@@ -27,13 +27,13 @@ EXPECTED = {
                  {"tomasulo": (9, 0), "pipeline": (11, 0)}),
     "memory_clash": ({"F2": 5.0, "F8": 9.0},
                      {"R1": 16, "F4": 5.0, "F10": 9.0},
-                     {"tomasulo": (18, 0), "pipeline": (30, 0)}),
+                     {"tomasulo": (27, 0), "pipeline": (30, 0)}),
     "branch_mispredict": ({}, {"R1": 5, "R2": 5, "R3": 1, "R4": 2},
                           {"tomasulo": (8, 1), "pipeline": (11, 1)}),
     "int_loop": ({}, {"R1": 0, "R2": 30, "R5": 30},
                  {"tomasulo": (29, 1), "pipeline": (31, 1)}),
     "spec_loop": ({"F4": 2.0, "F6": 1.0}, {"R1": 32, "R2": 32},
-                  {"tomasulo": (48, 1), "pipeline": (90, 1)}),
+                  {"tomasulo": (69, 1), "pipeline": (90, 1)}),
 }
 
 

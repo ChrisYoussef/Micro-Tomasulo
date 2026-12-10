@@ -79,7 +79,8 @@ load: hit latency, plus the miss penalty on a miss.
 * **Two memory operations at once (course note 2.2):** up to `memory_ports = 2`
   entries can be in EXECUTING at the same time. The oldest waiting entries start
   first.
-* Before an entry starts, the address-clash check decides whether it may go
-  (branch and memory-ordering section).
+* Address clashes are checked at issue: a load/store whose address matches an
+  active entry is not issued to its buffer (branch and memory-ordering
+  section). The same check runs again before the cache access as a safety net.
 * A finished load broadcasts its value on the CDB. A finished store has already
   written the cache and is freed.
