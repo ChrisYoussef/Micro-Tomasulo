@@ -22,6 +22,7 @@ How to run one:
 | `waw_hazard.asm` | F2=2 F3=3 F4=4 F5=5 F7=7 | 8 | 10 | 0 |
 | `fp_units.asm` | F2=6 F3=2 | 9 | 11 | 0 |
 | `memory_clash.asm` | F2=5 F8=9 | 27 | 30 | 0 |
+| `clash_lecture.asm` | F1=11 F3=33 | 36 | 45 | 0 |
 | `branch_mispredict.asm` | none | 8 | 11 | 1 |
 | `int_loop.asm` | none | 29 | 31 | 1 |
 | `spec_loop.asm` | F4=2 F6=1 | 69 | 90 | 1 |
@@ -67,6 +68,26 @@ entry. Watch the Status column of the instruction queue (Tomasulo):
 | L.D F10, 0(R1) | 17 | 18 | Store1 was freed in 17 (written in 17): reads 9 |
 
 Cache: 3 hits, 2 misses.
+
+### `clash_lecture.asm`: the Lecture 13 slide 26 pattern
+Expected: **F2 = 11, R5 = 7**, F0 and F4 = random values 1–10, and memory
+address 24 ends as 33. Four accesses with different base registers (R1=10, R2=8,
+R3=6, R4=4) all reach address 24, so they must run strictly in program order.
+Watch the Status column of the instruction queue (Tomasulo):
+
+| Instruction | Issue | Executes | Why |
+|---|---|---|---|
+| L.D F0, 14(R1) | 6 | 7–17 | first access to block 24: **miss** (1 + 10) |
+| S.D F1, 16(R2) | 17 | 18 | `not issued: address clash with Load1 (address 24)` in cycles 7–16 (WAR) |
+| L.D F2, 18(R3) | 18 | 19 | RAW: issued once S.D F1 has written; reads 11 |
+| S.D F3, 20(R4) | 19 | 20 | WAR/WAW: issued once L.D F2 has read; mem[24] = 33 |
+| L.D F4, 40(R0) | 20 | 21–31 | different address: no clash; miss on block 40 |
+| SW R6, 48(R0) | 22 | 24–34 | miss on block 48 |
+| LW R5, 48(R0) | 34 | 35 | `address clash with Store1 (address 48)` in cycles 23–33 (RAW); R5 = 7 |
+
+Cache: 4 hits, 3 misses. If F2 were not 11, the load would have overtaken the
+store (RAW broken); if memory 24 were not 33 at the end, the two stores ran out
+of order (WAW broken).
 
 ### `branch_mispredict.asm`: mispredict and flush
 Expected: **R3 = 1, R4 = 2**, 1 mispredict, prediction bits **11 → 10**.

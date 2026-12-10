@@ -28,6 +28,8 @@ EXPECTED = {
     "memory_clash": ({"F2": 5.0, "F8": 9.0},
                      {"R1": 16, "F4": 5.0, "F10": 9.0},
                      {"tomasulo": (27, 0), "pipeline": (30, 0)}),
+    "clash_lecture": ({"F1": 11.0, "F3": 33.0}, {"F2": 11.0, "R5": 7, "R6": 7},
+                      {"tomasulo": (36, 0), "pipeline": (45, 0)}),
     "branch_mispredict": ({}, {"R1": 5, "R2": 5, "R3": 1, "R4": 2},
                           {"tomasulo": (8, 1), "pipeline": (11, 1)}),
     "int_loop": ({}, {"R1": 0, "R2": 30, "R5": 30},
