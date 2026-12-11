@@ -420,15 +420,15 @@ predictor and the statistics.
 
 ### 10.1 Automated tests
 
-`python -m pytest` runs **155 tests, all passing**:
+`python -m pytest` runs **157 tests, all passing**:
 
 | Tests | What they prove |
 |---|---|
-| parser (29), fetch queue (14) | syntax, labels, error line numbers; PCs, redirect, flush |
+| parser (30), fetch queue (14) | syntax, labels, error line numbers; PCs, redirect, flush |
 | issue/execute (20), engine (25) | renaming, latencies, stalls; timing rules, oldest-first CDB, WAW-safe writes, loads/stores, error messages |
 | branches (14 + 9) | 2-bit diagram from 11, checkpoints, flush, loops end to end |
 | address clashes (18) | RAW / WAR / WAW, partial overlap, the branch gate |
-| pipeline (9) | forwarding, stalls, pipelined FP units and DIV.D, miss = hit + penalty |
+| pipeline (10) | forwarding, stalls, pipelined FP units and DIV.D, miss = hit + penalty, a waiting store keeps its old value |
 | GUI (12), programs (5) | configuration panel and toolbar; every number in the table below |
 
 ### 10.2 Test programs

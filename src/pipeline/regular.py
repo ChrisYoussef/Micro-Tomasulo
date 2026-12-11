@@ -80,6 +80,7 @@ class _InFlight:
     predicted_taken: bool = False
     address: int | None = None
     store_value: object = None
+    store_ready: bool = False  # el store 5ad el data bta3to 5alas (store_value)
     result: object = None
     ready_cycle: int | None = None  # end of the cycle the result can be forwarded
     ex_end: int | None = None
@@ -189,6 +190,7 @@ class RegularPipeline:
         t = self.cycle
         # 1. Instructions that were in WB last cycle have left the pipeline.
         self._in_flight = [item for item in self._in_flight if not item.finished]
+        self._capture_store_data(t)
 
         wb_taken = False
         port_busy = False
@@ -358,6 +360,21 @@ class RegularPipeline:
         return (self._available(item, instruction.source1, t)
                 and self._available(item, instruction.source2, t))
 
+    def _capture_store_data(self, t: int) -> None:
+        """A store takes its data the first cycle it is available (WAR safe).
+
+        El store bey2ra el data bta3to mot2a5ar (fel MEM). Law estana 3ashan cache
+        miss, instruction ba3do momken te3mel WB lel register da abl ma howa yo2af
+        fel MEM (masalan: S.D F0 wa2ef, w ADD.D F0 ba3do 5eles). Fa el store lazem
+        ya5od el value awel ma teb2a gahza, abl ay WB fel cycle di.
+        """
+        for item in self._in_flight:
+            if (item.opcode in STORE_OPCODES and not item.store_ready and not item.flushed
+                    and item.stage in ("ID", "EX")
+                    and self._available(item, item.instruction.destination, t)):
+                item.store_value = self._value(item, item.instruction.destination)
+                item.store_ready = True
+
     def _store_data_ready(self, item: _InFlight, t: int) -> bool:
         if item.opcode not in STORE_OPCODES:
             return True
@@ -420,8 +437,9 @@ class RegularPipeline:
         item.mem_index = 0
         item.mem_left = latency - 1
         item.cells[t] = item.mem_labels[0]
-        if item.opcode in STORE_OPCODES:
+        if item.opcode in STORE_OPCODES and not item.store_ready:
             item.store_value = self._value(item, item.instruction.destination)
+            item.store_ready = True
         if item.mem_left == 0:
             self._finish_memory(item)
 

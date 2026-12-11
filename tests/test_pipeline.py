@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from src.engine import Config, create_engine
+from src.memory.memory import DataType
 from src.parser import parse_program
 from src.pipeline import RegularPipeline
 
@@ -103,6 +104,23 @@ class PipelineBehaviourTests(unittest.TestCase):
                                  fp_initial_values={"F4": 3.0, "F6": 2.0})
         self.assertEqual(snapshot.note, "")
         self.assertEqual(pipeline.fp_registers.values["F2"], 5.0)  # ADD.D wrote last
+
+    def test_waiting_store_keeps_the_old_value_war(self):
+        # S.D F0 wa2ef wara store ta7t cache miss; el ADD.D F0 elly ba3do 5eles
+        # w katab F0 el gedida abl ma el S.D yo2af fel MEM. El S.D lazem yekteb
+        # el F0 el 2adima (5.0), mesh el gedida (5.0 + 1.0).
+        source = """
+S.D F4, 16(R0)
+S.D F0, 8(R0)
+ADD.D F0, F0, F1
+"""
+        values = {"architecture": "pipeline", "cache_miss_penalty": 5,
+                  "fp_initial_values": {"F0": 5.0, "F1": 1.0}}
+        pipeline = RegularPipeline(Config(**values))
+        pipeline.load_program(parse_program(source).instructions)
+        pipeline.run()
+        self.assertEqual(pipeline.memory.read_value(8, DataType.DOUBLE_FLOAT), 5.0)
+        self.assertEqual(pipeline.fp_registers.values["F0"], 6.0)
 
     def test_spec_example_runs(self):
         source = Path("programs/spec_loop.asm").read_text(encoding="utf-8")

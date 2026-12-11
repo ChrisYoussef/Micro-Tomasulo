@@ -194,6 +194,13 @@ class FileTests(unittest.TestCase):
             self.assertEqual(parse_file(path), parse(SPEC_EXAMPLE))
             self.assertEqual(parse_file(str(path)), parse(SPEC_EXAMPLE))
 
+    def test_notepad_file_with_bom_and_crlf_loads(self):
+        # Notepad "UTF-8 with BOM" + Windows line endings
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "p.asm"
+            path.write_bytes(b"\xef\xbb\xbf" + SPEC_EXAMPLE.replace("\n", "\r\n").encode())
+            self.assertEqual(parse_file(path), parse(SPEC_EXAMPLE))
+
     def test_every_bundled_program_parses_and_runs_to_completion(self):
         files = sorted(PROGRAMS.glob("*.asm"))
         self.assertTrue(files)

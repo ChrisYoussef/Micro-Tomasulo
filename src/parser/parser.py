@@ -143,7 +143,8 @@ def parse_file(path: str | Path, *, register_count: int = DEFAULT_REGISTER_COUNT
 def parse_program_file(
     path: str | Path, *, register_count: int = DEFAULT_REGISTER_COUNT
 ) -> Program:
-    text = Path(path).read_text(encoding="utf-8")
+    # utf-8-sig: Notepad momken ye7faz el file "UTF-8 with BOM"; el BOM byetshal hena
+    text = Path(path).read_text(encoding="utf-8-sig")
     return parse_program(text, register_count=register_count)
 
 
@@ -153,6 +154,7 @@ def parse_program(source: str, *, register_count: int = DEFAULT_REGISTER_COUNT) 
         raise TypeError("source must be a string of assembly text")
     if type(register_count) is not int or register_count < 1:
         raise ValueError("register_count must be a positive integer")
+    source = source.lstrip("\ufeff")  # BOM fel awel el text (copy/paste men file Windows)
 
     pending, labels = _first_pass(source)
     if not pending:

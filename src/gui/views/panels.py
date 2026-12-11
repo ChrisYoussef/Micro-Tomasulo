@@ -560,20 +560,39 @@ class PipelinePanel(Panel):
         # Instruction names live in the row header, so they stay visible while
         # the cycle columns scroll sideways.
         self.table.verticalHeader().setVisible(True)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # Fixed width: ResizeToContents bey2is kol column kol refresh, fa el GUI
+        # byo2af f program tawil (1000 cycle = 20 sanya)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        header.setDefaultSectionSize(48)
+
+    MAX_ROWS = 200  # program tawil: nwarry a5er 200 instruction bas
 
     def update_snapshot(self, snapshot: Snapshot) -> None:
         rows = snapshot.pipeline
-        cycles = max(snapshot.cycle, 1)
-        self.table.setColumnCount(cycles)
-        self.table.setHorizontalHeaderLabels([str(cycle) for cycle in range(1, cycles + 1)])
+        if not rows:  # Tomasulo mode: mafeesh pipeline table
+            self.table.setRowCount(0)
+            self.table.setColumnCount(0)
+            self.caption.setText(self.title)
+            return
+        hidden = max(0, len(rows) - self.MAX_ROWS)
+        rows = rows[hidden:]
+        self.caption.setText(
+            f"{self.title} (last {len(rows)} of {len(rows) + hidden} instructions)"
+            if hidden else self.title
+        )
+        last = max(snapshot.cycle, 1)
+        first = min((min(row["cells"]) for row in rows if row["cells"]), default=1)
+        cycle_range = range(first, last + 1)
+        self.table.setColumnCount(len(cycle_range))
+        self.table.setHorizontalHeaderLabels([str(cycle) for cycle in cycle_range])
         table_rows, cells, muted, names = [], {}, set(), []
         latest = 0
         for index, row in enumerate(rows):
             flushed = row["flushed"]
             names.append(f"{row['text']}{'  (flushed)' if flushed else ''}  ")
             stages = row["cells"]
-            values = [stages.get(cycle, "") for cycle in range(1, cycles + 1)]
+            values = [stages.get(cycle, "") for cycle in cycle_range]
             table_rows.append(values)
             if flushed:
                 muted.add(index)
@@ -587,4 +606,4 @@ class PipelinePanel(Panel):
         self.table.setVerticalHeaderLabels(names)
         if snapshot.cycle and table_rows:
             # Follow the newest work: the current cycle's column, latest row.
-            self.table.scrollToItem(self.table.item(latest, cycles - 1))
+            self.table.scrollToItem(self.table.item(latest, len(cycle_range) - 1))
