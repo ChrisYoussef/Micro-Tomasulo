@@ -1,36 +1,4 @@
-"""MIPS assembly text -> list[Instruction].
-
-Input format (Lectures 1-3)::
-
-    ADDI R1, R0, #0         ; immediates may be written with or without '#'
-    LOOP:                   ; a label on its own line ...
-    L.D  F0, 0(R1)          ; ... or in front of an instruction: "LOOP: L.D F0, 0(R1)"
-    MUL.D F2, F0, F4
-    S.D  F2, 0(R1)
-    BNE  R1, R2, LOOP
-
-Output encoding (the contract with the issue stage, memory unit and branch unit):
-
-=================  ==============================================================
-Instruction        Instruction(opcode, destination, source1, source2, immediate, pc)
-=================  ==============================================================
-ADD.D F1, F2, F3   ("ADD.D", "F1", "F2", "F3", None)
-ADDI R1, R2, #8    ("ADDI", "R1", "R2", None, 8)            immediate is an int
-L.D F0, 8(R1)      ("L.D", "F0", "R1", None, 8)             destination = loaded reg
-S.D F2, -8(R1)     ("S.D", "F2", "R1", None, -8)            destination = stored reg
-BNE R1, R2, LOOP   ("BNE", None, "R1", "R2", <LOOP's pc>)   absolute byte address
-=================  ==============================================================
-
-PCs are byte addresses: instruction ``i`` (counting from 0) has ``pc = 4 * i``, and
-a label is the pc of the next instruction after it.
-
-Comments start with ``;``, ``//`` or ``#``. A ``#`` directly followed by a digit or
-a sign is an immediate (``#8``, ``#-4``, ``#0x10``), and so is a ``#`` right after a
-comma or ``(``; any other ``#`` starts a comment.
-Everything is case-insensitive; registers and opcodes come out in upper case.
-
-Errors raise ``ParseError`` (a ``ValueError``) carrying the 1-based line number.
-"""
+"""Parses MIPS assembly text into a list of Instructions."""
 
 from __future__ import annotations
 
